@@ -66,7 +66,12 @@ class boto3_minio(GenericFileTransfer):
         boto_config = Config(
             connect_timeout=self.connect_timeout,
             read_timeout=self.timeout,
-            retries={'max_attempts': 0},
+            # Retry transient errors instead of dropping the asset. The upstream
+            # default of max_attempts=0 turns any transient blip -- a Backblaze B2
+            # InternalError (500) or a closed connection -- into a permanent upload
+            # failure, and indi-allsky never re-queues a failed upload (FAILED ->
+            # EXPIRED), so each one silently leaves an asset only on local disk.
+            retries={'max_attempts': 5, 'mode': 'adaptive'},
         )
 
         self.client = boto3.client(
