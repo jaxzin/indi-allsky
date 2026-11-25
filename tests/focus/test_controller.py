@@ -170,7 +170,7 @@ def epoch():
 @pytest.fixture
 def make(link, source, epoch, closers):
     def _make(**kw):
-        ctrl = FocusController(source, link, FakeClock(), RIG, False, epoch=epoch,
+        ctrl = FocusController(source, link, FakeClock(), RIG, kw.pop('lens', False), epoch=kw.pop('epoch', epoch),
                                exposure=kw.pop('exposure', 1.0), gain=kw.pop('gain', 100.0), **kw)
         closers.append(_Ender(ctrl))
         return ctrl
@@ -487,7 +487,7 @@ def test_stars_visible_before_a_pick(session, source):
     assert r['measure'] == 'stars'
     assert r['stars_visible'] == len(GRID)
     assert r['size'] is None
-    assert r['message'] == 'About 16 stars visible · press Pick stars to measure'
+    assert r['message'] == 'About 16 stars visible · press Tune to measure'  # no motor: Tune runs on into a pick
 
 
 def test_measure_switch_needs_several_frames(session, source):
@@ -778,6 +778,12 @@ def test_autofocus_without_stars_picks_them_first(connect, source, link, closers
     assert lens.state.position == 0 and not lens.state.moving
 
 
+def test_stars_visible_with_a_motor_points_at_autofocus(connect, source, link, closers):
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers)
+    source.frames.put(raw_frame(GRID, t_end=clock() + 2.5, exposure=2.0))
+    assert reading(page, None, ctrl)['message'] == 'About 16 stars visible · press Autofocus to measure'
+
+
 def test_a_preview_pick_does_not_start_autofocus(connect, source, link, closers):
     exposure = 0.5
     ctrl, page, lens, clock = _lens_session(connect, source, link, closers, limit=160, exposure=exposure)
@@ -818,8 +824,8 @@ def test_exposure_search_lengthens_until_stars(connect, make, source):
     assert step['done'] is True and step['message'] == 'Found 16 stars at 2 s.'
 
 
-def _tuned(make, gains=(None,), exposures=(0.1, 0.2)):
-    return make(exposure=1.0, search=lambda e, g, lim: Tune(list(exposures), list(gains)))
+def _tuned(make, gains=(None,), exposures=(0.1, 0.2), **kw):
+    return make(exposure=1.0, search=lambda e, g, lim: Tune(list(exposures), list(gains)), **kw)
 
 
 def _progress(page):
@@ -847,9 +853,7 @@ def test_tune_runs_at_start_and_settles(connect, make, source):
     assert page.json('progress', what='pick', pump=ctrl.service)['done'] is False
 
 
-def test_a_preview_stops_after_the_tune(connect, make, source):
-    cid, page = connect()
-    ctrl = _tuned(make)
+def _preview_tune(page, ctrl, source, cid):
     ctrl.begin(cid, 'preview')
     assert page.json('state')['plan'] == 'preview'
     page.json('progress', what='tune')
@@ -857,9 +861,28 @@ def test_a_preview_stops_after_the_tune(connect, make, source):
     page.json('progress', what='tune', pump=ctrl.service)
     source.frames.put(raw_frame(GRID, exposure=0.2))
     assert page.json('progress', what='tune', pump=ctrl.service)['done'] is True
+
+
+def test_a_motor_preview_stops_after_the_tune(connect, make, source, closers):
+    # with a motor, Autofocus picks the stars when it is pressed
+    cid, page = connect()
+    clock = LensClock()
+    lens = Lens(FakeDriver(clock), limit=400, slack=20, clock=clock, sleep=clock.sleep)
+    closers.append(_LensCloser(lens))
+    ctrl = _tuned(make, lens=lens, epoch=clock)
+    _preview_tune(page, ctrl, source, cid)
     ctrl.service()
     assert not [m for m in _progress(page) if m['what'] == 'pick']
     assert ctrl._pick_press is None
+
+
+def test_a_hand_preview_picks_stars_after_the_tune(connect, make, source):
+    # no motor, no Autofocus: the pick follows the tune, so the star size shows with no button
+    cid, page = connect()
+    ctrl = _tuned(make)
+    _preview_tune(page, ctrl, source, cid)
+    assert page.json('progress', what='pick', pump=ctrl.service)['done'] is False
+    assert ctrl._plan == controller_mod.PLAN_PREVIEW
 
 
 def test_a_tune_without_stars_does_not_start_a_pick(connect, make, source):

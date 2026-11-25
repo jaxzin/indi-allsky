@@ -511,7 +511,8 @@
     var STEP_HELP = {
         tune: 'Wait while the camera finds the exposure that shows the most stars, as fast as possible.',
         pick: {busy: 'Wait while the stars to measure are chosen. Their size shows how sharp the focus is.',
-               idle: 'Press Pick stars to choose the stars to measure. Their size shows how sharp the focus is.'},
+               idle: 'The stars to measure are picked after the tune, or when Autofocus starts. Their size shows ' +
+                   'how sharp the focus is.'},
         autofocus: {busy: 'Wait while the lens moves through focus and settles at the sharpest point.',
                     idle: 'Press Autofocus to move the lens through focus and settle at the sharpest point.'},
         check: 'Check that the stars look sharp. Nudge the lens or run Autofocus again if not.',
@@ -1275,14 +1276,11 @@
 
     function renderStarsUi() {
         var c = S.controls && S.session === 'active';
-        show($id('fs-pick'), c && !S.stars.length);
         show($id('fs-stars-chip'), c && S.stars.length > 0);
         show($id('fs-next'), c && S.stars.length > 0);
         show($id('fs-next-motor'), S.motor.ok);
         show($id('fs-next-hand'), !S.motor.ok);
-        if ($id('fs-pick')) {
-            spin($id('fs-pick'), pendingSpins(S.pending, 'fs-pick'));
-            $id('fs-pick').disabled = S.picking || S.tuning || pendingSpins(S.pending, 'fs-pick');
+        if ($id('fs-repick')) {
             $id('fs-repick').disabled = S.picking || S.tuning;
         }
         if ($id('fs-tune')) {
@@ -2593,7 +2591,6 @@
             }
         });
         on('fs-keep-going', 'click', function () { keepGoing(true); });
-        on('fs-pick', 'click', function () { command({kind: 'pick_stars'}, 'pick', 'fs-pick', false); });
         on('fs-repick', 'click', function () { send({kind: 'pick_stars'}); show($id('fs-stars-pop'), false); });
         on('fs-stars-chip', 'click', function () {
             var pop = $id('fs-stars-pop');

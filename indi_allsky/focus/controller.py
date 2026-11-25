@@ -183,7 +183,8 @@ MSG_PICK_NONE = 'No stars found to pick. Try a longer exposure.'
 MSG_PICKED = 'Picked {0:d} stars.'
 MSG_PICK_CANCELLED = 'Star pick cancelled: the region moved.'
 MSG_OFF_GLARE = 'The region moved away from a bright light (the moon?). Use Region to choose another.'
-MSG_VISIBLE = 'About {0:d} stars visible · press Pick stars to measure'
+MSG_VISIBLE = 'About {0:d} stars visible · press Autofocus to measure'
+MSG_VISIBLE_HAND = 'About {0:d} stars visible · press Tune to measure'  # a hand rig's tune runs on into a pick
 MSG_OVER = 'The picture is over-exposed. Try a shorter exposure.'
 MSG_LOST = 'None of the picked stars is in this picture.'
 MSG_PREVIEW_FAILED = 'Could not take a whole-sensor picture.'
@@ -363,7 +364,7 @@ class FocusController(object):
         self._region_gen = 0
         self._region_since = None  # epoch of the last region change
         self._pick_gen = 0
-        self._pick_press = None   # epoch of the Pick stars press while a pick runs
+        self._pick_press = None   # epoch of the pick's start while a pick runs
         self._search_factory = search
         self._search = None          # the running (or last) search; the worker steps it, this thread replaces it
         self._search_on = False
@@ -1361,8 +1362,10 @@ class FocusController(object):
                 self._settled(step)
             landed = self._go(step)
             if landed is not None and landed.done and landed.found and self._active and not self._af_running() \
-                    and self._plan == PLAN_AUTOFOCUS:
-                self._begin_pick()  # the next step follows on its own: stars to measure
+                    and (self._plan == PLAN_AUTOFOCUS or self.lens is None):
+                # the next step follows on its own: stars to measure. A preview with a motor stops here, as Autofocus
+                # picks them when pressed; a hand rig has no Autofocus, so its preview picks them now
+                self._begin_pick()
 
     # -- the worker ------------------------------------------------------------------------------------------------
 
@@ -1487,7 +1490,7 @@ class FocusController(object):
         contrast = _f(contrast_score(gray)) if measure == 'contrast' else None
         if measure == 'stars':
             if not picked:
-                message = MSG_VISIBLE.format(count)
+                message = (MSG_VISIBLE if self.lens is not None else MSG_VISIBLE_HAND).format(count)
             elif used == 0:
                 message = MSG_SATURATED if clipped else MSG_LOST
             else:

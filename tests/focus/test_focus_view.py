@@ -195,7 +195,7 @@ def test_the_graph_waits_for_an_autofocus_and_details_are_advanced(page):
     assert '<div id="fs-graph-panel" class="fs-adv tw:flex tw:flex-col tw:gap-2" hidden>' in html
     for marked in ('<svg id="fs-rings" class="fs-adv"', 'id="fs-mode" class="fs-mode fs-muted fs-adv"',
                    '<div class="fs-cam fs-adv">', 'id="fs-stars-pop" class="fs-panel fs-slider fs-adv"',
-                   'id="fs-pick" class="tw:btn tw:btn-primary tw:btn-block fs-adv"'):
+                   'id="fs-repick"'):
         assert marked in html, marked
     # the lens buttons stay in simple mode: outside the graph panel
     lens_part = html.split('id="fs-graph-panel"', 1)[1]
@@ -222,7 +222,7 @@ def test_new_page_has_the_live_view_and_its_script(page):
 
     assert status == 200
     for element in ('fs-idle', 'fs-live', 'fs-canvas', 'fs-rings', 'fs-age', 'fs-stxt', 'fs-value', 'fs-sub',
-                    'fs-pick', 'fs-stars-pop', 'fs-snr', 'fs-exp', 'fs-gain', 'fs-apply', 'fs-region-btn',
+                    'fs-stars-pop', 'fs-snr', 'fs-exp', 'fs-gain', 'fs-apply', 'fs-region-btn',
                     'fs-region', 'fs-warn', 'fs-keep-going', 'fs-save', 'fs-cancel', 'fs-af-save', 'focus-start',
                     'fs-toast', 'fs-ended',
                     'fs-tune', 'fs-pic-wait', 'fs-step-bar', 'fs-stages', 'fs-steps', 'fs-af', 'fs-af-title',
@@ -231,7 +231,7 @@ def test_new_page_has_the_live_view_and_its_script(page):
                     'fs-bestfit', 'fs-back', 'fs-clear', 'fs-motor-reason', 'fs-hand', 'fs-trace', 'fs-next-motor',
                     'fs-next-hand'):
         assert 'id="{0:s}"'.format(element) in html, element
-    for gone in ('FOCUS_CCW', 'FOCUS_CW', 'STEP_DEGREES', 'data-motor-url', 'ajax/focuscontroller',
+    for gone in ('id="fs-pick"', 'FOCUS_CCW', 'FOCUS_CW', 'STEP_DEGREES', 'data-motor-url', 'ajax/focuscontroller',
                  'Autofocus comes in a later update.', 'Inward/Outward'):
         assert gone not in html, gone  # the lens is capture's now (contract section 5)
     # the script's address changes with the file, so a deploy never leaves a browser on the old script

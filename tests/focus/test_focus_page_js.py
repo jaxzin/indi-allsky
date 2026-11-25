@@ -328,7 +328,7 @@ def test_step_help_says_wait_or_press():
 
     assert got[0].startswith('Wait while the camera finds the exposure')
     assert got[1].startswith('Wait while the stars')
-    assert got[2].startswith('Press Pick stars')
+    assert got[2].startswith('The stars to measure are picked after the tune')
     assert got[3].startswith('Press Autofocus')
     assert got[4].startswith('Turn the focus ring')
     assert got[5] == ''
