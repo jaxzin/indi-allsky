@@ -190,7 +190,8 @@ class Lens:
             pos = self._position
             outward_phase = 'scan' if scan else 'move'
             plan: list[tuple[int, str]] = []
-            if target < pos or (self._last_dir < 0 and target - pos < self._slack):
+            # unknown (session start) counts as inward: the slack may sit either way, so take it up
+            if target < pos or (self._last_dir <= 0 and target - pos < self._slack):
                 plan.append((target - self._slack, 'slack'))
             if target != pos or plan:
                 plan.append((target, outward_phase))

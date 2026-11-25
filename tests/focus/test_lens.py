@@ -461,3 +461,12 @@ def test_the_step_log_is_bounded(monkeypatch):
         assert lens.position_at(clock.t) == 500
     finally:
         lens.close()
+
+
+def test_first_small_outward_move_takes_up_the_slack():
+    # at the session start nobody knows which way the gears last turned
+    lens, driver, clock, changes = make()
+    s = go(lens, 5)
+    assert s.position == 5
+    assert min(driver.path) == 5 - 20
+    assert phases(changes)[:2] == ['slack', 'move']
