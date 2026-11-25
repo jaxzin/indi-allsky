@@ -54,7 +54,7 @@
     .fs-graph { width: 100%; height: 220px; display: block; background: var(--color-base-100); border-radius: 6px; touch-action: none; cursor: crosshair; }
     .fs-nudge { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
     .fs-lens-btns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
-    .fs-lens-btns #fs-af-btn { grid-column: 1 / -1; }
+    .fs-lens-btns #fs-af-btn, .fs-lens-btns #fs-af-save { grid-column: 1 / -1; }
     .fs-lens-btns .tw\:btn { white-space: nowrap; }
     .fs-clear-row { display: flex; justify-content: flex-end; }
     .fs-pic { grid-area: pic; position: relative; background: #000; border: 1px solid var(--color-base-300); border-radius: 8px; overflow: hidden; touch-action: manipulation; }
@@ -263,6 +263,7 @@
                     <button type="button" id="fs-coarse-out" class="tw:btn tw:btn-sm" aria-label="Outward, a big step" title="Outward, a big step">&#x25B6;&#x25B6;</button>
                 </div>
                 <div class="fs-lens-btns">
+                    <button type="button" id="fs-af-save" class="tw:btn tw:btn-primary" hidden>Save autofocus results</button>
                     <button type="button" id="fs-af-btn" class="tw:btn tw:btn-primary" disabled><span class="fs-label">Autofocus</span></button>
                     <button type="button" id="fs-bestfit" class="tw:btn" disabled>Best fit</button>
                     <button type="button" id="fs-back" class="tw:btn" aria-label="Back to where the lens was" disabled>&#x21A9;&#xFE0E; Back</button>

@@ -158,6 +158,11 @@
 
     var PICTURE_KINDS = {motor: true, camera: true, region: true};
 
+    // The Start button: busy from the click until capture answers, which can take seconds while it sets the camera up.
+    function startButton(open, starting) {
+        return {disabled: !open || starting, busy: starting, label: starting ? 'Starting\u2026' : 'Start focusing'};
+    }
+
     function pendingAdd(list, id, kind, btn) {
         var p = {id: id, kind: kind};
         if (btn) {
@@ -397,8 +402,10 @@
         return Math.ceil(s);
     }
 
-    function autofocusLabel(seconds) {
-        return known(seconds) && seconds > 0 ? 'Autofocus · about ' + Math.round(seconds) + ' s' : 'Autofocus';
+    // again: a run already succeeded, and another one moves the lens off that result
+    function autofocusLabel(seconds, again) {
+        var word = again ? 'Autofocus again' : 'Autofocus';
+        return known(seconds) && seconds > 0 ? word + ' · about ' + Math.round(seconds) + ' s' : word;
     }
 
     // A graph target: inside what the lens can reach, snapped to best focus when within snapPx of it, whole steps.
@@ -513,7 +520,7 @@
     var pure = {
         signed: signed, fitModel: fitModel, drawableFit: drawableFit, motorInfo: motorInfo,
         autofocusEstimate: autofocusEstimate, autofocusLabel: autofocusLabel, graphTarget: graphTarget,
-        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, stepHelp: stepHelp, autofocusRows: autofocusRows,
+        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, stepHelp: stepHelp, startButton: startButton, autofocusRows: autofocusRows,
         secondsLeft: secondsLeft, stageWords: stageWords,
         pendingDropKind: pendingDropKind, pendingPicture: pendingPicture, pendingSpins: pendingSpins,
         pendingAnswered: pendingAnswered,
@@ -567,11 +574,14 @@
     var $id = function (id) { return document.getElementById(id); };
     var phone = window.matchMedia('(max-width: 767px)');
 
+    var MSG_AF_AGAIN = 'Autofocus again? The lens leaves best focus and the scan starts over.';
+
     var S = {
         ws: null, retry: 0, retryTimer: null, rejoined: false,
         session: 'idle', controls: false, rig: null,
         mode: null, reading: null, stars: [], minSnr: 8, snrHeld: null, snrTimer: null, picking: false, tuning: false,
         searching: false,
+        starting: false,  // a start was sent and capture has not answered yet
         drawnFrame: -1, captureTime: null, lastArrival: null, intervals: [], highestCmd: 0,
         // ids start from the clock in seconds, so a new page's first command is above every earlier page's ids
         // (capture marks pictures with the highest id that took effect, from any page)
@@ -676,6 +686,7 @@
                 S.picking = false;
                 S.tuning = false;
                 S.searching = false;
+                S.starting = false;
                 S.af.running = false;  // an autofocus still running says so again with its next progress
                 S.awaitFrame = true;
                 closeRegion();
@@ -761,6 +772,7 @@
     }
 
     function onState(msg) {
+        startAnswered();
         S.controls = msg.controls === true;
         if (msg.rig && typeof msg.rig === 'object') {
             S.rig = msg.rig;
@@ -790,6 +802,9 @@
     }
 
     function onError(msg) {
+        if (msg.command === 'start') {
+            startAnswered();
+        }
         var text = typeof msg.message === 'string' ? msg.message : '';
         if (text) {
             toast(text);
@@ -1678,6 +1693,7 @@
             var now = nowS();
             if (!af.running) {
                 af.running = true;
+                af.done = false;
                 af.failed = '';
                 af.t0 = now;
                 af.estimate = known(msg.estimate_s) ? msg.estimate_s : null;
@@ -1762,8 +1778,12 @@
             spin(b, pendingSpins(S.pending, id));
         });
         var stopping = pendingSpins(S.pending, 'fs-af-btn');
+        var saved = !busy && S.af.done;  // after a good run, Save is the big button and Autofocus a plain one
         af.classList.toggle('tw:btn-error', busy);
-        af.classList.toggle('tw:btn-primary', !busy);
+        af.classList.toggle('tw:btn-primary', !busy && !saved);
+        var save = $id('fs-af-save');
+        show(save, saved);
+        save.disabled = !S.controls;
         if (busy) {
             setLabel(af, 'Stop');
             af.disabled = !ready;
@@ -1774,7 +1794,7 @@
             setLabel(af, MSG_PICK_FIRST);
             af.disabled = true;
         } else {
-            setLabel(af, autofocusLabel(autofocusSeconds()));
+            setLabel(af, autofocusLabel(autofocusSeconds(), saved));
             af.disabled = !ready || S.picking || S.tuning || stopping || waitMove;
         }
         spin(af, stopping);
@@ -1815,6 +1835,9 @@
         if (!lensOk() || !S.stars.length) {
             return;
         }
+        if (S.af.done && !window.confirm(MSG_AF_AGAIN)) {
+            return;
+        }
         S.af.failed = '';
         command({kind: 'autofocus'}, 'autofocus', 'fs-af-btn');
     }
@@ -1824,6 +1847,7 @@
             on(id, 'click', function () { nudge(id); });
         });
         on('fs-af-btn', 'click', onAutofocusButton);
+        on('fs-af-save', 'click', function () { send({kind: 'done'}); });
         on('fs-bestfit', 'click', function () {
             var f = S.graph.fit;
             if (f && f.ok) {
@@ -2052,7 +2076,8 @@
             var outward = moving && L.target > L.position;  // the two labels go on their own sides, apart
             vline(ctx, clampX(xOf(L.position)), '#4ade80', 2, [], 'lens', moving ? !outward : null);
             if (moving) {
-                vline(ctx, clampX(xOf(L.target)), '#fbbf24', 1.5, [5, 3], 'target', outward);
+                vline(ctx, clampX(xOf(L.target)), '#fbbf24', 1.5, [5, 3],
+                      S.af.running && S.af.stage === 'start' ? 'scan start' : 'target', outward);
             }
         }
         if (S.drag !== null) {
@@ -2371,7 +2396,18 @@
     function setStartEnabled() {
         var b = $id('focus-start');
         if (b) {
-            b.disabled = !S.ws || S.ws.readyState !== WebSocket.OPEN;
+            var look = startButton(!!S.ws && S.ws.readyState === WebSocket.OPEN, S.starting);
+            b.disabled = look.disabled;
+            spin(b, look.busy);
+            setLabel(b, look.label);
+        }
+    }
+
+    // A start is answered by a state (the session, or idle when it failed), an error, or the link closing.
+    function startAnswered() {
+        if (S.starting) {
+            S.starting = false;
+            setStartEnabled();
         }
     }
 
@@ -2422,9 +2458,15 @@
 
     function init() {
         on('focus-start', 'click', function () {
+            if (S.starting) {
+                return;
+            }
             if (!send({kind: 'start'})) {
                 toast(MSG_NOT_CONNECTED);
+                return;
             }
+            S.starting = true;
+            setStartEnabled();
         });
         on('fs-done', 'click', function () { send({kind: 'done'}); });
         on('fs-keep-going', 'click', function () { keepGoing(true); });

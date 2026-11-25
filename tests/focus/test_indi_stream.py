@@ -17,6 +17,9 @@ from indi_allsky.focus.indi_stream import focus_startup_restore
 from indi_allsky.focus.indi_stream import has_video
 from indi_allsky.focus.indi_stream import restore_state
 from indi_allsky.focus.indi_stream import save_state
+from indi_allsky.focus.indi_stream import required_properties
+from indi_allsky.focus.indi_stream import CONTROL_TIMEOUT_S
+from indi_allsky.focus.indi_stream import OPTIONAL_LOOK_S
 
 
 SENSOR = (640, 480)
@@ -222,6 +225,26 @@ def test_saved_state_skips_a_missing_property():
     state = save_state(client)
     assert 'LIMITS' not in state['numbers']
     assert set(state['numbers']) == set(NUMBERS) - {'LIMITS', 'CCD_GAIN'}
+
+
+def test_saving_looks_briefly_for_a_property_the_driver_may_not_have():
+    # the driver defined its properties when it connected: waiting a second for CCD_GAIN, which a ZWO never has,
+    # only delays the start
+    client = FakeClient()
+    looks = {}
+    real = client.get_control
+
+    def get_control(device, name, ctl_type, timeout=None):
+        looks[name] = timeout
+        return real(device, name, ctl_type, timeout=timeout)
+
+    client.get_control = get_control
+    save_state(client)
+    for name in required_properties(True):
+        assert looks[name] == CONTROL_TIMEOUT_S
+    assert looks['CCD_GAIN'] == OPTIONAL_LOOK_S
+    assert looks['LIMITS'] == OPTIONAL_LOOK_S
+    assert 0 < OPTIONAL_LOOK_S < CONTROL_TIMEOUT_S
 
 
 def test_restore_puts_values_back_and_never_starts_the_stream():

@@ -1516,7 +1516,6 @@ class IndiClient(PyIndi.BaseClient):
         if timeout is None:
             timeout = self.timeout
 
-        ctl = None
         attr = {
             'number'  : 'getNumber',
             'switch'  : 'getSwitch',
@@ -1526,15 +1525,16 @@ class IndiClient(PyIndi.BaseClient):
         }[ctl_type]
 
         started = time.time()
-        while not ctl:
+        while True:
             ctl = getattr(device, attr)(name)
 
-            if not ctl and 0 < timeout < time.time() - started:
+            if ctl:
+                return ctl  # no sleep once found: every set_number/set_switch starts here
+
+            if 0 < timeout < time.time() - started:
                 raise TimeOutException('Timeout finding control {0}'.format(name))
 
             time.sleep(0.1)
-
-        return ctl
 
 
     def set_number(self, device, name, values, sync=True, timeout=None):
@@ -1677,7 +1677,7 @@ class IndiClient(PyIndi.BaseClient):
             if 0 < timeout < elapsed:
                 raise TimeOutException('Timeout error while changing property {0}: elapsed={1}, timeout={2}, status={3}'.format(ctl.getName(), elapsed, timeout, self.__state_to_str_p[ctl.getState()] ))
 
-            time.sleep(0.15)
+            time.sleep(0.05)  # drivers answer in milliseconds; a coarse poll adds its whole step to every change
 
 
     def __map_indexes(self, ctl, values):

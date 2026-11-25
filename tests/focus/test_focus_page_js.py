@@ -325,6 +325,21 @@ def test_step_help_says_wait_or_press():
     assert got[5] == ''
 
 
+def test_start_button_is_busy_until_capture_answers():
+    out = run('var f = h.startButton;'
+              ' console.log(JSON.stringify([f(true, false), f(true, true), f(false, false), f(false, true)]));')
+    assert out[0] == {'disabled': False, 'busy': False, 'label': 'Start focusing'}
+    assert out[1] == {'disabled': True, 'busy': True, 'label': 'Starting\u2026'}
+    assert out[2]['disabled'] is True and out[2]['busy'] is False
+    assert out[3]['disabled'] is True
+
+
+def test_autofocus_label_says_again_after_a_good_run():
+    got = run('console.log(JSON.stringify([h.autofocusLabel(42.4, false), h.autofocusLabel(42.4, true),'
+              ' h.autofocusLabel(null, true)]));')
+    assert got == ['Autofocus · about 42 s', 'Autofocus again · about 42 s', 'Autofocus again']
+
+
 def test_autofocus_rows_in_words():
     got = run('console.log(JSON.stringify([h.autofocusRows(null, "scan", 38), h.autofocusRows(null, "park", 1),'
               ' h.stageWords("fit"), h.stageWords("odd")]));')

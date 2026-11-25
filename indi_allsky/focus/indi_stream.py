@@ -50,6 +50,7 @@ MSG_RESTORE_FAILED = ('The focus session could not put back the camera setting {
                       'capture restarts; until then pictures may come out wrong.')
 
 CONTROL_TIMEOUT_S = 1.0      # finding a property; get_control waits forever on 0
+OPTIONAL_LOOK_S = 0.05       # finding one the driver may not have: it defined its properties when it connected
 SET_TIMEOUT_S = 5.0           # a property change to settle
 WHOLE_FRAME_TIMEOUT_S = 30.0
 MAX_QUEUED = 4                # frames waiting for the controller; older ones are dropped
@@ -86,13 +87,13 @@ def _device(client):
     return getattr(client, 'ccd_device', None)
 
 
-def _numbers(client, name) -> dict:
-    ctl = client.get_control(_device(client), name, 'number', timeout=CONTROL_TIMEOUT_S)
+def _numbers(client, name, timeout=CONTROL_TIMEOUT_S) -> dict:
+    ctl = client.get_control(_device(client), name, 'number', timeout=timeout)
     return {e.getName(): float(e.getValue()) for e in ctl}
 
 
-def _switch_on(client, name) -> list:
-    ctl = client.get_control(_device(client), name, 'switch', timeout=CONTROL_TIMEOUT_S)
+def _switch_on(client, name, timeout=CONTROL_TIMEOUT_S) -> list:
+    ctl = client.get_control(_device(client), name, 'switch', timeout=timeout)
     return [e.getName() for e in ctl if _on(e.getState())]
 
 
@@ -134,7 +135,7 @@ def save_state(client, *, video: bool = True) -> dict:
     for kind, names, read in (('numbers', NUMBERS, _numbers), ('switches', SWITCHES, _switch_on)):
         for name in names:
             try:
-                state[kind][name] = read(client, name)
+                state[kind][name] = read(client, name, CONTROL_TIMEOUT_S if name in required else OPTIONAL_LOOK_S)
             except Exception:
                 if name in required:
                     logger.error('Focus: the camera has no %s; a focus session cannot start', name)
