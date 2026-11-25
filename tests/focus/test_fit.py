@@ -101,6 +101,14 @@ def test_c_is_bounded_to_the_span():
     assert -100.0 <= f.c <= 100.0
 
 
+@pytest.mark.parametrize('c', [130.0, -130.0])
+def test_best_focus_past_the_scan_is_not_ok(c):
+    # the travel limit is far away, so the scan's own edge is what stopped c
+    span = (-100.0, 100.0)
+    f = fit_curve(scan(c=c, span=span), span=span, limit=(-2000, 2000))
+    assert f is None or (not f.ok and f.message == MSG_FLAT)
+
+
 def test_too_few_samples_is_none():
     data = scan(frames=7)                 # 28 samples
     assert fit_curve(data, span=SPAN) is None

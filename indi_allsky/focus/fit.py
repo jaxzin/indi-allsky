@@ -179,6 +179,9 @@ def fit_curve(samples: np.ndarray, *, span: tuple[float, float],
         ok, message = False, MSG_FLAT
     elif limit is not None and (c - min(limit) <= half or max(limit) - c <= half):
         ok, message = False, MSG_LIMIT
+    elif c - lo <= half or hi - c <= half:
+        # c is bounded by the scan: at its edge the lowest point was never bracketed, best focus lies past it
+        ok, message = False, MSG_FLAT
 
     return Fit(c=c, a=a, k=k, P=P, band=band, noise=float(noise), n=n, stars=stars, scatter=float(scatter),
                rise=float(rise), ok=ok, message=message)
