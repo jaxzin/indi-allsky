@@ -102,7 +102,7 @@ else
 fi
 
 
-if [ -z "${INDIALLSKY_NO_WHIPTAIL:-}" ] && which whiptail >/dev/null 2>&1; then
+if which whiptail >/dev/null 2>&1; then
     ### whiptail might not be installed on first run
     WHIPTAIL_BIN=$(which whiptail)
 
