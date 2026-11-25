@@ -654,8 +654,7 @@
              done: false},
         lastEstimate: null,         // the last autofocus estimate_s capture sent
         checking: false,            // the Check step is current
-        awaitFrame: true,           // "Starting live video" until a picture is drawn
-        idleLoaded: false
+        awaitFrame: true            // "Starting live video" until a picture is drawn
     };
 
     function nowS() {
@@ -2482,9 +2481,6 @@
         S.graph = {measure: null, points: [], fit: null};
         S.lens = null;
         S.drag = null;
-        S.idleLoaded = false;
-        show($id('fs-idle-wait'), true);
-        loadNextImage();
     }
 
     function renderControls() {
@@ -2572,42 +2568,6 @@
         }
     }
 
-    // Today's picture and score while no session runs: the same poll as today's page (focus.html).
-    var pollTimer = null;
-    function loadNextImage() {
-        clearTimeout(pollTimer);
-        var refresh = Number($('#REFRESH_SELECT').val()) * 1000 || 5000;
-        pollTimer = setTimeout(loadNextImage, refresh);
-        if (S.session === 'active') {
-            return;
-        }
-        $.ajax({
-            type: 'GET',
-            url: root.getAttribute('data-poll-url'),
-            contentType: 'application/json',
-            data: {'zoom': $('#ZOOM_SELECT').val(), 'x_offset': $('#X_OFFSET').val(), 'y_offset': $('#Y_OFFSET').val()},
-            success: function (rdata) {
-                if (S.session === 'active' || !rdata) {
-                    return;
-                }
-                setText($id('focus-score'), Number(rdata['blur_score'] || 0).toFixed(2));
-                setText($id('focus-stars'), String(Number(rdata['star_count'] || 0)));
-                if (rdata['image_b64'] && /^[A-Za-z0-9+/=]+$/.test(rdata['image_b64'])) {
-                    var img = new Image();
-                    img.onload = function () {
-                        var c = $id('image-canvas');
-                        c.width = this.width;
-                        c.height = this.height;
-                        c.getContext('2d').drawImage(this, 0, 0);
-                        S.idleLoaded = true;
-                        show($id('fs-idle-wait'), false);
-                    };
-                    img.src = 'data:image/jpeg;base64,' + rdata['image_b64'];
-                }
-            }
-        });
-    }
-
     // ==== start-up ===============================================================================================
 
     function on(id, event, fn) {
@@ -2679,7 +2639,6 @@
         on('fs-pic', 'click', onPictureTap);
         on('fs-shrink', 'click', function (e) { e.stopPropagation(); setBig(false); });
         bindLens();
-        ['REFRESH_SELECT', 'ZOOM_SELECT'].forEach(function (id) { on(id, 'change', loadNextImage); });
 
         // any click or key press on an admin's page counts as touching it, at most once every 30 s
         document.addEventListener('click', function () { keepGoing(false); }, true);
@@ -2697,7 +2656,6 @@
 
         renderIdleReason();
         setStartEnabled();
-        loadNextImage();
         connect();
     }
 

@@ -195,25 +195,23 @@ def test_the_graph_waits_for_an_autofocus_and_details_are_advanced(page):
     assert '<div id="fs-graph-panel" class="fs-adv tw:flex tw:flex-col tw:gap-2" hidden>' in html
     for marked in ('<svg id="fs-rings" class="fs-adv"', 'id="fs-mode" class="fs-mode fs-muted fs-adv"',
                    '<div class="fs-cam fs-adv">', 'id="fs-stars-pop" class="fs-panel fs-slider fs-adv"',
-                   'id="fs-pick" class="tw:btn tw:btn-primary tw:btn-block fs-adv"',
-                   'class="fs-panel fs-idle-tools fs-adv"'):
+                   'id="fs-pick" class="tw:btn tw:btn-primary tw:btn-block fs-adv"'):
         assert marked in html, marked
     # the lens buttons stay in simple mode: outside the graph panel
     lens_part = html.split('id="fs-graph-panel"', 1)[1]
     assert lens_part.index('id="fs-clear"') < lens_part.index('id="fs-coarse-in"') < lens_part.index('id="fs-af-btn"')
 
 
-def test_idle_page_keeps_todays_picture_and_score(page):
+def test_idle_live_page_has_no_latest_picture(page):
+    # the last normal picture tells nothing about focus now; the Focus page still has it
     page.link_up()
 
     status, html = page.get()
 
     assert 'data-focus-session' in html
-    assert 'data-poll-url="/indi-allsky/js/focus"' in html  # focus_session.js polls it while idle
-    assert 'id="image-canvas"' in html
-    assert 'id="focus-score"' in html
-    assert 'id="REFRESH_SELECT"' in html
-    assert 'id="ZOOM_SELECT"' in html
+    for gone in ('data-poll-url', 'id="image-canvas"', 'id="focus-score"', 'id="REFRESH_SELECT"', 'id="ZOOM_SELECT"',
+                 'id="fs-idle-wait"', 'Loading latest picture'):
+        assert gone not in html, gone
 
 
 def test_new_page_has_the_live_view_and_its_script(page):
@@ -227,7 +225,7 @@ def test_new_page_has_the_live_view_and_its_script(page):
                     'fs-pick', 'fs-stars-pop', 'fs-snr', 'fs-exp', 'fs-gain', 'fs-apply', 'fs-region-btn',
                     'fs-region', 'fs-warn', 'fs-keep-going', 'fs-save', 'fs-cancel', 'fs-af-save', 'focus-start',
                     'fs-toast', 'fs-ended',
-                    'fs-tune', 'fs-pic-wait', 'fs-step-bar', 'fs-idle-wait', 'fs-stages', 'fs-steps', 'fs-af', 'fs-af-title',
+                    'fs-tune', 'fs-pic-wait', 'fs-step-bar', 'fs-stages', 'fs-steps', 'fs-af', 'fs-af-title',
                     'fs-af-bar', 'fs-af-left', 'fs-af-stages', 'fs-af-msg', 'fs-graph-panel', 'fs-g-size', 'fs-g-lens',
                     'fs-graph', 'fs-g-note', 'fs-coarse-in', 'fs-fine-in', 'fs-fine-out', 'fs-coarse-out', 'fs-af-btn',
                     'fs-bestfit', 'fs-back', 'fs-clear', 'fs-motor-reason', 'fs-hand', 'fs-trace', 'fs-next-motor',
@@ -243,7 +241,7 @@ def test_new_page_has_the_live_view_and_its_script(page):
     assert '>Save focus</button>' in html and '>Cancel</button>' in html
     assert 'End session' not in html  # Cancel replaced it: the only ways out are Save and Cancel
     assert 'Press Autofocus, or nudge the lens and watch the star size.' in html
-    assert 'Starting live video' in html and 'Loading latest picture' in html
+    assert 'Starting live video' in html
     assert 'aria-label="Star size against lens position"' in html
 
 

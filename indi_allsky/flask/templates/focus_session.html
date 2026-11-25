@@ -18,10 +18,6 @@
 
     /* idle */
     .fs-idle-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-    .fs-idle-tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
-    .fs-idle-tools label { display: block; font-size: 0.7rem; font-weight: 700; text-transform: uppercase; opacity: 0.6; }
-    .fs-idle-tools select, .fs-idle-tools input { width: 100%; }
-    #image-canvas { display: block; max-width: 100%; height: auto; margin: 0 auto; background: #000; }
 
     /* live: one set of boxes, arranged by grid areas (desktop two columns, phone section 8.3) */
     .fs-live { display: grid; gap: 8px 16px; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
@@ -51,7 +47,6 @@
     /* loading signs (Gitea issue 5) */
     .fs-wait { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; gap: 8px;
                color: #e5e7eb; background: rgba(0, 0, 0, 0.55); font-size: 0.9rem; pointer-events: none; }
-    .fs-idle-pic { position: relative; min-height: 120px; }
 
     /* the lens: graph, nudges, buttons */
     .fs-ghead { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -116,7 +111,6 @@
 <div id="focus-session" class="fs"
      data-focus-session
      data-ws-url="{{ focus_ws_url }}"
-     data-poll-url="{{ url_for('indi_allsky.js_focus_view') }}"
      data-motor-configured="{{ '1' if motor_configured else '0' }}"
      data-reason="{{ focus_decision.reason }}">
 
@@ -142,22 +136,6 @@
         <p id="fs-ended" class="fs-panel" role="status" hidden></p>
         <p id="fs-idle-reason" class="fs-muted" {% if not focus_decision.reason %}hidden{% endif %}>{{ focus_decision.reason }}</p>
 
-        <form id="form_focus" onSubmit="return false;" class="fs-panel fs-idle-tools fs-adv">
-            <div><label for="REFRESH_SELECT">{{ form_focus.REFRESH_SELECT.label.text }}</label>{{ form_focus.REFRESH_SELECT(class='tw:select tw:select-sm') }}</div>
-            <div><label for="ZOOM_SELECT">{{ form_focus.ZOOM_SELECT.label.text }}</label>{{ form_focus.ZOOM_SELECT(class='tw:select tw:select-sm') }}</div>
-            <div><label for="X_OFFSET">{{ form_focus.X_OFFSET.label.text }}</label>{{ form_focus.X_OFFSET(class='tw:input tw:input-sm') }}</div>
-            <div><label for="Y_OFFSET">{{ form_focus.Y_OFFSET.label.text }}</label>{{ form_focus.Y_OFFSET(class='tw:input tw:input-sm') }}</div>
-        </form>
-        <div class="fs-panel">
-            <div class="fs-row tw:mb-2 fs-adv">
-                <span>Score: <b id="focus-score">0.00</b></span>
-                <span>Stars: <b id="focus-stars">0</b></span>
-            </div>
-            <div class="fs-idle-pic">
-                <canvas id="image-canvas"></canvas>
-                <div id="fs-idle-wait" class="fs-wait" role="status"><span class="tw:loading tw:loading-spinner tw:loading-sm" aria-hidden="true"></span> Loading latest picture&hellip;</div>
-            </div>
-        </div>
     </section>
 
     {# ---- live: a session is running ------------------------------------------------------------------------- #}
