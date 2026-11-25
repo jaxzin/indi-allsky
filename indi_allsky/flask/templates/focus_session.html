@@ -278,7 +278,10 @@
             <div id="fs-motor-reason" class="fs-sub fs-muted" hidden></div>
 
             {% if can_start %}
-            <div class="fs-row"><button type="button" id="fs-done" class="tw:btn tw:btn-sm tw:btn-outline">End session</button></div>
+            <div class="fs-row">
+                <button type="button" id="fs-save" class="tw:btn tw:btn-sm tw:btn-primary">Save focus</button>
+                <button type="button" id="fs-cancel" class="tw:btn tw:btn-sm tw:btn-outline">Cancel</button>
+            </div>
             {% endif %}
         </div>
     </section>

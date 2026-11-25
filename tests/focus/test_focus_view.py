@@ -166,7 +166,8 @@ def test_new_page_has_the_live_view_and_its_script(page):
     assert status == 200
     for element in ('fs-idle', 'fs-live', 'fs-canvas', 'fs-rings', 'fs-age', 'fs-stxt', 'fs-value', 'fs-sub',
                     'fs-pick', 'fs-stars-pop', 'fs-snr', 'fs-exp', 'fs-gain', 'fs-apply', 'fs-region-btn',
-                    'fs-region', 'fs-warn', 'fs-keep-going', 'fs-done', 'focus-start', 'fs-toast', 'fs-ended',
+                    'fs-region', 'fs-warn', 'fs-keep-going', 'fs-save', 'fs-cancel', 'fs-af-save', 'focus-start',
+                    'fs-toast', 'fs-ended',
                     'fs-tune', 'fs-pic-wait', 'fs-idle-wait', 'fs-stages', 'fs-steps', 'fs-af', 'fs-af-title',
                     'fs-af-bar', 'fs-af-left', 'fs-af-stages', 'fs-af-msg', 'fs-graph-panel', 'fs-g-size', 'fs-g-lens',
                     'fs-graph', 'fs-g-note', 'fs-coarse-in', 'fs-fine-in', 'fs-fine-out', 'fs-coarse-out', 'fs-af-btn',
@@ -179,7 +180,8 @@ def test_new_page_has_the_live_view_and_its_script(page):
     assert 'js/focus_session.js' in html
     assert 'Start focusing' in html
     assert 'Normal pictures pause while you focus.' in html
-    assert '>End session</button>' in html
+    assert '>Save focus</button>' in html and '>Cancel</button>' in html
+    assert 'End session' not in html  # Cancel replaced it: the only ways out are Save and Cancel
     assert 'Press Autofocus, or nudge the lens and watch the star size.' in html
     assert 'Starting live video' in html and 'Loading latest picture' in html
     assert 'aria-label="Star size against lens position"' in html
@@ -205,7 +207,7 @@ def test_watchers_get_no_controls(page):
 
         assert status == 200
         assert 'No focus session is running. An admin can start one.' in html
-        for element in ('focus-start', 'fs-done', 'fs-next', 'fs-pick', 'fs-keep-going', 'fs-apply', 'fs-region',
+        for element in ('focus-start', 'fs-save', 'fs-cancel', 'fs-af-save', 'fs-next', 'fs-pick', 'fs-keep-going', 'fs-apply', 'fs-region',
                         'fs-exp-btn', 'fs-region-btn', 'fs-snr', 'fs-stars-chip', 'fs-stretch-btn', 'fs-stretch-pop',
                         'fs-relevel', 'fs-black', 'fs-white', 'fs-tune', 'fs-coarse-in', 'fs-fine-in', 'fs-fine-out',
                         'fs-coarse-out', 'fs-af-btn', 'fs-bestfit', 'fs-back', 'fs-clear'):

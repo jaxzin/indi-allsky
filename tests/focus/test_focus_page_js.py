@@ -325,6 +325,28 @@ def test_step_help_says_wait_or_press():
     assert got[5] == ''
 
 
+def test_exit_buttons_hide_save_under_the_autofocus_save_and_cancel_shows_its_wait():
+    got = run('var f = h.exitButtons; console.log(JSON.stringify([f(true, false, false, false),'
+              ' f(true, true, false, false), f(true, false, true, false), f(true, false, false, true),'
+              ' f(false, false, false, false)]));')
+    plain, saved, busy, cancelling, watcher = got
+    assert plain == {'save': {'hidden': False, 'disabled': False},
+                     'cancel': {'disabled': False, 'busy': False, 'label': 'Cancel'}}
+    assert saved['save']['hidden'] is True
+    assert busy['save']['disabled'] is True and busy['cancel']['disabled'] is False
+    assert cancelling['cancel'] == {'disabled': True, 'busy': True, 'label': 'Cancelling\u2026'}
+    assert cancelling['save']['disabled'] is True
+    assert watcher['save']['disabled'] is True and watcher['cancel']['disabled'] is True
+
+
+def test_cancel_reasons_say_where_the_lens_is():
+    got = run('console.log(JSON.stringify([h.endedText("cancelled"), h.endedText("cancel_short"),'
+              ' h.endedText("done")]));')
+    assert 'back where it was at Start' in got[0]
+    assert 'could not get back' in got[1]
+    assert got[2] == 'The focus session ended: the focus was saved.'
+
+
 def test_start_button_is_busy_until_capture_answers():
     out = run('var f = h.startButton;'
               ' console.log(JSON.stringify([f(true, false), f(true, true), f(false, false), f(false, true)]));')

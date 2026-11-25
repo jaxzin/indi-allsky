@@ -85,7 +85,8 @@ Messages to a page:
     stretch   mode ('auto' | 'manual' | 'off'), black, white (shares of full scale; null until Auto has levelled)
     preview   jpeg (base64), width, height (the whole sensor, px), jpeg_width, jpeg_height
     error     message, command
-    ended     reason ('done' | 'no_page' | 'idle' | 'failed' | 'stopped')
+    ended     reason ('done' | 'cancelled' | 'cancelled_hand' | 'cancel_short' | 'no_page' | 'idle' | 'failed'
+              | 'stopped')
 """
 
 from __future__ import annotations
@@ -188,6 +189,7 @@ MSG_GAIN_RANGE = 'That gain is outside what this camera can take. The camera was
 MSG_START_FAILED = 'The focus session could not start.'
 MSG_NO_MOTOR = 'No focus motor is set up.'
 MSG_LENS_BUSY = 'Wait for the lens to stop.'
+MSG_CANCELLING = 'Cancel is putting the lens back.'
 MSG_AF_NEEDS_STARS = 'Autofocus needs stars.'
 MSG_AF_BUSY = 'Autofocus is running. Press Stop first.'
 MSG_AF_STOPPED = 'Autofocus stopped. Back returns the lens to where it was.'
@@ -385,6 +387,7 @@ class FocusController(object):
         self._af_auto = None         # stars_gen of a pick that starts autofocus once stars are measured
         self._af_seen = None      # t_end of the newest scan frame applied
         self._af_scan_end = None  # (epoch the scan move ended, deadline for its last frames)
+        self._cancel = None  # None | 'stopping' | 'returning': Cancel is putting the lens back to step 0
 
         # worker-only state
         self._frame_no = 0
@@ -654,7 +657,35 @@ class FocusController(object):
         self._send_state()
 
     def _cmd_done(self, cid, msg):
-        self.end('done')
+        self.end('done')  # keep the lens where it is: the page's Save
+
+    def _cmd_cancel(self, cid, msg):
+        """Put the lens back where it was at Start (step 0), then end the session. With no motor, end at once."""
+        with self._lock:
+            self._af_auto = None
+        if self.lens is None:
+            self.end('cancelled_hand')
+            return
+        if self._cancel is not None:
+            return
+        self._cancel = 'stopping'
+        self.lens.stop()
+        if self._af_running():
+            self._af_end(MSG_AF_STOPPED, back=False)
+        self._step_cancel()
+
+    def _step_cancel(self) -> None:
+        """On the owning thread: once the lens is at rest, send it to step 0; once it is there, end."""
+        if self._cancel is None or self.lens.state.moving:
+            return
+        st = self.lens.state
+        if self._cancel == 'stopping' and st.error is None and st.position != 0 and self.lens.move_to(0):
+            self._cancel = 'returning'
+            return
+        position = self.lens.state.position
+        if position != 0:
+            logger.warning('Focus: Cancel left the lens at step %d, not where it was at Start', position)
+        self.end('cancelled' if position == 0 else 'cancel_short')
 
     def _cmd_set_camera(self, cid, msg):
         if self._af_busy(cid, 'set_camera', msg):
@@ -891,6 +922,9 @@ class FocusController(object):
         if self._af_running():
             self._error(cid, command, MSG_AF_BUSY, cmd_id)
             return False
+        if self._cancel is not None:
+            self._error(cid, command, MSG_CANCELLING, cmd_id)
+            return False
         if self.lens.state.moving:
             self._error(cid, command, MSG_LENS_BUSY, cmd_id)
             return False
@@ -1016,6 +1050,9 @@ class FocusController(object):
                 if settled:
                     self._lens_cmd = None
                     self.ledger.done(cmd_id, Lens.SETTLE_S)
+        if self._cancel is not None:
+            self._step_cancel()
+            return
         self._step_af()
 
     def _step_af(self) -> None:

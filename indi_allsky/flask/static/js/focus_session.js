@@ -21,7 +21,11 @@
     var RING_PICK_PX = 12;         // a tap picks the nearest ring within this many screen px
 
     var ENDED_TEXT = {
-        'done': 'The focus session ended: End session was pressed.',
+        'done': 'The focus session ended: the focus was saved.',
+        'cancelled': 'The focus session ended: Cancel was pressed, and the lens is back where it was at Start.',
+        'cancelled_hand': 'The focus session ended: Cancel was pressed.',
+        'cancel_short': 'The focus session ended: Cancel was pressed, but the lens could not get back to where it ' +
+            'was at Start. The indi-allsky log says where it stopped.',
         'no_page': 'The focus session ended: no focus page was open for 2 minutes.',
         'idle': 'The focus session ended: nobody touched the page for 15 minutes.',
         'failed': 'The focus session ended because something failed. The indi-allsky log says what.',
@@ -159,6 +163,15 @@
     var PICTURE_KINDS = {motor: true, camera: true, region: true};
 
     // The Start button: busy from the click until capture answers, which can take seconds while it sets the camera up.
+    // The bottom row. saved: the autofocus Save shows above, so this row's Save hides; busy: the lens moves or an
+    // autofocus runs; cancelling: Cancel was sent and the lens is on its way back.
+    function exitButtons(controls, saved, busy, cancelling) {
+        return {
+            save: {hidden: saved, disabled: !controls || busy || cancelling},
+            cancel: {disabled: !controls || cancelling, busy: cancelling, label: cancelling ? 'Cancelling\u2026' : 'Cancel'}
+        };
+    }
+
     function startButton(open, starting) {
         return {disabled: !open || starting, busy: starting, label: starting ? 'Starting\u2026' : 'Start focusing'};
     }
@@ -445,7 +458,7 @@
 
     // The session's steps across the top (Gitea issue 4). With a motor: Tune, Pick stars, Autofocus, Check; without:
     // Tune, Pick stars, Focus by hand. Check is current after an autofocus that finished, or once the lens moved
-    // after a pick; it never completes (leaving is End session).
+    // after a pick; it never completes (leaving is Save or Cancel).
     function sessionSteps(o) {
         var keys = o.motor ? ['tune', 'pick', 'autofocus', 'check'] : ['tune', 'pick', 'hand'];
         var current;
@@ -527,7 +540,7 @@
         levelFromSlider: levelFromSlider, sliderFromLevel: sliderFromLevel, orderSliders: orderSliders,
         fmtLevel: fmtLevel,
         HEADER_SIZE: HEADER_SIZE, parseHeader: parseHeader, bestOffset: bestOffset, clockSample: clockSample,
-        statusState: statusState, endedText: endedText, nearestRing: nearestRing, nextCmdId: nextCmdId,
+        statusState: statusState, endedText: endedText, exitButtons: exitButtons, nearestRing: nearestRing, nextCmdId: nextCmdId,
         fmtAge: fmtAge, fmtExposure: fmtExposure, fmtGain: fmtGain, liveText: liveText,
         pendingAdd: pendingAdd, pendingShown: pendingShown, pendingDrop: pendingDrop, pendingRefused: pendingRefused,
         exposureChoices: exposureChoices, gainRange: gainRange, clampGain: clampGain, expectedGap: expectedGap,
@@ -575,6 +588,10 @@
     var phone = window.matchMedia('(max-width: 767px)');
 
     var MSG_AF_AGAIN = 'Autofocus again? The lens leaves best focus and the scan starts over.';
+    var MSG_START = 'Start focusing? Sky pictures pause until you save or cancel. Cancel brings the lens back to ' +
+        'where it is now.';
+    var MSG_CANCEL = 'Cancel? The lens goes back to where it was at Start, and the session ends without saving.';
+    var MSG_CANCEL_HAND = 'Cancel? The session ends.';
 
     var S = {
         ws: null, retry: 0, retryTimer: null, rejoined: false,
@@ -582,6 +599,7 @@
         mode: null, reading: null, stars: [], minSnr: 8, snrHeld: null, snrTimer: null, picking: false, tuning: false,
         searching: false,
         starting: false,  // a start was sent and capture has not answered yet
+        cancelling: false,  // Cancel was sent and the session has not ended yet
         drawnFrame: -1, captureTime: null, lastArrival: null, intervals: [], highestCmd: 0,
         // ids start from the clock in seconds, so a new page's first command is above every earlier page's ids
         // (capture marks pictures with the highest id that took effect, from any page)
@@ -818,6 +836,10 @@
         if (msg.command === 'preview') {
             closeRegion();
         }
+        if (msg.command === 'cancel') {
+            S.cancelling = false;
+            renderExit();
+        }
         if (msg.command === 'pick_stars') {
             S.picking = false;
             renderStarsUi();
@@ -831,6 +853,7 @@
             return;
         }
         S.pending = [];
+        S.cancelling = false;
         closeRegion();
         if (S.session === 'active') {
             leaveLive();
@@ -1763,9 +1786,25 @@
         drawGraph();
     }
 
+    function renderExit() {
+        var save = $id('fs-save');
+        var cancel = $id('fs-cancel');
+        if (!save || !cancel) {
+            return;  // a watcher's page
+        }
+        var afSave = $id('fs-af-save');
+        var look = exitButtons(S.controls, !!afSave && !afSave.hidden, lensBusy(), S.cancelling);
+        show(save, !look.save.hidden);
+        save.disabled = look.save.disabled;
+        cancel.disabled = look.cancel.disabled;
+        spin(cancel, look.cancel.busy);
+        setLabel(cancel, look.cancel.label);
+    }
+
     function renderButtons(contrast) {
         var af = $id('fs-af-btn');
         if (!af) {
+            renderExit();
             return;  // a watcher's page: no lens controls
         }
         var L = S.lens;
@@ -1809,6 +1848,7 @@
         var clearing = pendingSpins(S.pending, 'fs-clear');
         clear.disabled = !S.controls || S.af.running || clearing;
         spin(clear, clearing);
+        renderExit();
     }
 
     function lensCommand(msg, btn) {
@@ -2346,6 +2386,7 @@
         S.picking = false;
         S.tuning = false;
         S.searching = false;
+        S.cancelling = false;
         S.lastKeep = 0;
         traceReset(null);
         setText($id('fs-progress'), '');
@@ -2461,6 +2502,9 @@
             if (S.starting) {
                 return;
             }
+            if (!window.confirm(MSG_START)) {
+                return;
+            }
             if (!send({kind: 'start'})) {
                 toast(MSG_NOT_CONNECTED);
                 return;
@@ -2468,7 +2512,16 @@
             S.starting = true;
             setStartEnabled();
         });
-        on('fs-done', 'click', function () { send({kind: 'done'}); });
+        on('fs-save', 'click', function () { send({kind: 'done'}); });
+        on('fs-cancel', 'click', function () {
+            if (S.cancelling || !window.confirm(lensOk() ? MSG_CANCEL : MSG_CANCEL_HAND)) {
+                return;
+            }
+            if (send({kind: 'cancel'})) {
+                S.cancelling = true;
+                renderExit();
+            }
+        });
         on('fs-keep-going', 'click', function () { keepGoing(true); });
         on('fs-pick', 'click', function () { command({kind: 'pick_stars'}, 'pick', 'fs-pick', false); });
         on('fs-repick', 'click', function () { send({kind: 'pick_stars'}); show($id('fs-stars-pop'), false); });

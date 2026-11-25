@@ -946,6 +946,46 @@ def test_done_ends_and_stops_source(session, source):
     assert source.kinds()[-1] == 'stop'
 
 
+def test_cancel_without_a_motor_ends_at_once(session, source):
+    ctrl, page = session
+    ctrl.handle(page.cid, {'kind': 'cancel'})
+    assert page.json('ended')['reason'] == 'cancelled_hand'
+    assert not ctrl.active
+
+
+def test_cancel_returns_the_lens_to_where_it_was_at_start(connect, source, link, closers):
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers)
+    ctrl.handle(page.cid, {'kind': 'move_to', 'target': 60, 'cmd_id': 7})
+    ctrl.service()
+    assert lens.wait(5) and lens.state.position == 60
+    ctrl.handle(page.cid, {'kind': 'cancel'})
+    ctrl.handle(page.cid, {'kind': 'nudge', 'steps': 5, 'cmd_id': 8})
+    assert page.json('error', pump=ctrl.service)['message'] == controller_mod.MSG_CANCELLING
+    ended = page.json('ended', pump=ctrl.service, timeout=10.0)
+    assert ended['reason'] == 'cancelled'
+    assert lens.state.position == 0
+    assert not ctrl.active
+
+
+def test_cancel_stops_a_running_autofocus_and_returns(connect, source, link, closers):
+    exposure = 0.5
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers, limit=160, exposure=exposure)
+    _pick_with_lens(ctrl, page, source, lens, clock, exposure)
+    assert wait_for(lambda: (ctrl.service() or True) and ctrl._af is not None and ctrl._af.stage == 'scan')
+    ctrl.handle(page.cid, {'kind': 'cancel'})
+    msg = page.json('progress', what='autofocus', done=True, pump=ctrl.service)
+    assert msg['message'] == controller_mod.MSG_AF_STOPPED
+    assert page.json('ended', pump=ctrl.service, timeout=10.0)['reason'] == 'cancelled'
+    assert lens.state.position == 0
+
+
+def test_cancel_at_step_zero_ends_without_a_move(connect, source, link, closers):
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers)
+    ctrl.handle(page.cid, {'kind': 'cancel'})
+    assert page.json('ended', pump=ctrl.service)['reason'] == 'cancelled'
+    assert lens.state.position == 0
+
+
 def test_no_page_ends_session(connect, make, source, link):
     cid, page = connect()
     clock = FakeClock()
