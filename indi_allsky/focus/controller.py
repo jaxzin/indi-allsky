@@ -6,7 +6,7 @@ it answers `ping` and `hello`, and turns a `start` from a page with controls int
 `FocusController` runs one session. Its worker thread takes each `RawFrame` from the picture source, in order, and
 when it falls behind it skips to the newest waiting frame (frame numbers still count the skipped ones):
 
-    hot-pixel fix -> gray -> measure (picked stars) or detect (star count) -> preview copy -> clock -> JPEG
+    hot-pixel fix -> gray -> measure (picked stars) or pick (star count, glare filtered) -> preview copy -> clock -> JPEG
     -> link.broadcast_frame, then link.broadcast_json(reading)
 
 Threading: every change of session state happens on the caller's thread (`handle`, `service`, `begin`, `end`), and so
@@ -100,7 +100,6 @@ from indi_allsky.focus.measure import MEASURE_BOX
 from indi_allsky.focus.measure import Candidate
 from indi_allsky.focus.measure import Tracker
 from indi_allsky.focus.measure import contrast_score
-from indi_allsky.focus.measure import detect
 from indi_allsky.focus.measure import find_hot_pixels
 from indi_allsky.focus.measure import fix_hot_pixels
 from indi_allsky.focus.measure import grade
@@ -848,7 +847,7 @@ class FocusController(object):
             size = _f(statistics.median(sizes)) if sizes else None
             candidate = 'stars'
         else:
-            count = len(detect(gray))
+            count = len(pick(gray, clip=clip))
             candidate = 'stars' if count >= FOUND_STARS else ('contrast' if level == 'bright' else 'none')
         measure = self._switch_measure(candidate, immediate=picked)
 
@@ -940,7 +939,7 @@ class FocusController(object):
             p.stack = g if p.stack is None else p.stack + g
             p.frames.append((gray, fixed, clip))
             k = len(p.frames)
-            found = pick(p.stack / k)
+            found = pick(p.stack / k, clip=clip)
             self.link.broadcast_json({'kind': 'progress', 'what': 'pick',
                                       'message': MSG_PICKING.format(k, PICK_FRAMES, len(found)),
                                       'done': False, 'frame': k, 'of': PICK_FRAMES, 'candidates': len(found)})

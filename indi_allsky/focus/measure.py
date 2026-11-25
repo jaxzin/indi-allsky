@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import math
 from typing import NamedTuple
 from typing import Optional
 
@@ -34,6 +35,14 @@ SMOOTH_SIGMA_PX = 1.2
 PICK_MAX_AREA = 900
 PICK_EDGE_PX = 24
 PICK_SAME_STAR_PX = 6.0
+
+# Glare (moon or a street light in the region). Tuned on raw ASI676MC crops with a 99% moon in the region,
+# 2026-11-24: the moon's halo, spikes and ghosts gave 137 picks at 0.1 s gain 300, against about 10 real stars.
+# A halo-brightness mask was tried too; on those frames it removed nothing the two rules below did not, and it
+# masked single very bright stars, so it was dropped.
+GLARE_CLIP_MIN_AREA = 20    # a clipped blob at least this big is a light source, not a clipped star core
+GLARE_CLIP_GROW = 6.0       # around such a blob, mask out to this many times its radius (spikes, ghosts)
+LOCAL_NOISE_PX = 24.0       # a candidate must clear `sigma` against the spread of the picture around it
 
 MEASURE_BOX = 25
 MEASURE_CLIP_SIGMA = 2.0
@@ -149,16 +158,45 @@ def detect(
     here (over every pixel, as the prototype did); it is not the gray image's noise. Keyword-only so that a noise
     value passed by position fails loudly.
     """
-    g = gray.astype(np.float32, copy=False)
-    hp = g - cv2.GaussianBlur(g, (0, 0), background_px)
-    sm = cv2.GaussianBlur(hp, (0, 0), smooth_px)
-    sig = 1.4826 * float(np.median(np.abs(sm - np.median(sm)))) + 1e-6
+    sm, sig = _smoothed(gray, background_px, smooth_px)
     n, _, stats, cent = cv2.connectedComponentsWithStats((sm > sigma * sig).astype(np.uint8), connectivity=8)
     out = []
     for i in range(1, n):
         cx, cy = float(cent[i][0]), float(cent[i][1])
         out.append(Candidate(cx, cy, float(sm[int(cy), int(cx)] / sig), int(stats[i, cv2.CC_STAT_AREA])))
     return out
+
+
+def _smoothed(gray: np.ndarray, background_px: float, smooth_px: float) -> tuple[np.ndarray, float]:
+    """The background-subtracted, smoothed picture `detect` thresholds, and its noise."""
+    g = gray.astype(np.float32, copy=False)
+    hp = g - cv2.GaussianBlur(g, (0, 0), background_px)
+    sm = cv2.GaussianBlur(hp, (0, 0), smooth_px)
+    sig = 1.4826 * float(np.median(np.abs(sm - np.median(sm)))) + 1e-6
+    return sm, sig
+
+
+def glare_mask(
+    gray: np.ndarray,
+    clip: float,
+    *,
+    clip_min_area: int = GLARE_CLIP_MIN_AREA,
+    clip_grow: float = GLARE_CLIP_GROW,
+) -> np.ndarray:
+    """True near a clipped light source (the moon, a street light), where its spikes and ghosts look like stars.
+
+    A disc of `clip_grow` x the radius around every blob at or over `clip` of at least `clip_min_area` px. A star's
+    clipped core is smaller than that and is not masked.
+    """
+    n, _, stats, cent = cv2.connectedComponentsWithStats((gray >= clip).astype(np.uint8), connectivity=8)
+    mask = np.zeros(gray.shape[:2], np.uint8)
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area < clip_min_area:
+            continue
+        radius = int(round(clip_grow * math.sqrt(area / math.pi)))
+        cv2.circle(mask, (int(round(cent[i][0])), int(round(cent[i][1]))), radius, 1, -1)
+    return mask.astype(bool)
 
 
 def pick(
@@ -168,17 +206,26 @@ def pick(
     max_area: int = PICK_MAX_AREA,
     edge: int = PICK_EDGE_PX,
     same_star: float = PICK_SAME_STAR_PX,
+    clip: Optional[float] = None,
+    local_noise_px: float = LOCAL_NOISE_PX,
 ) -> list[Candidate]:
     """Stars in a stacked frame, brightest first.
 
-    Rejects components over `max_area` px (a glint or a blob), anything within `edge` px of the frame edge, and
-    anything within `same_star` px of a brighter kept candidate (the same star split in two, not a neighbour).
-    `sigma` is as in `detect`.
+    Rejects components over `max_area` px (a glint or a blob), anything within `edge` px of the frame edge, anything
+    in `glare_mask(stack, clip)` when `clip` is given, anything under `sigma` against the spread of the smoothed picture within about
+    `local_noise_px` (the moon's spikes and the glints along them), and anything within `same_star` px of a brighter
+    kept candidate (the same star split in two, not a neighbour). `sigma` is as in `detect`.
     """
     h, w = stack.shape[:2]
+    sm, _ = _smoothed(stack, BACKGROUND_SIGMA_PX, SMOOTH_SIGMA_PX)
+    # mean |x| of zero-mean Gaussian noise is sigma * sqrt(2 / pi)
+    local = cv2.GaussianBlur(np.abs(sm), (0, 0), local_noise_px) * math.sqrt(math.pi / 2) + 1e-6
+    glare = glare_mask(stack, clip) if clip is not None else None
     cands = [
         c for c in detect(stack, sigma=sigma)
         if c.area <= max_area and edge <= c.x < w - edge and edge <= c.y < h - edge
+        and (glare is None or not glare[int(c.y), int(c.x)])
+        and sm[int(c.y), int(c.x)] >= sigma * local[int(c.y), int(c.x)]
     ]
     cands.sort(key=lambda c: (c.flux, c.x, c.y, c.area), reverse=True)
     out: list[Candidate] = []

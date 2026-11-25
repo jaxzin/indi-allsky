@@ -13,6 +13,7 @@ from indi_allsky.focus.measure import contrast_score
 from indi_allsky.focus.measure import detect
 from indi_allsky.focus.measure import find_hot_pixels
 from indi_allsky.focus.measure import fix_hot_pixels
+from indi_allsky.focus.measure import glare_mask
 from indi_allsky.focus.measure import grade
 from indi_allsky.focus.measure import measure_star
 from indi_allsky.focus.measure import noise_sigma
@@ -175,6 +176,37 @@ def test_pick_rejects_glint_edge_and_split():
     assert len(_near(cands, control.x, control.y, 1.5)) == 1
     fluxes = [c.flux for c in cands]
     assert fluxes == sorted(fluxes, reverse=True)
+
+
+MOON = synth.Glint(150.0, 150.0, 15.0, 80000)                 # clips: area about 700 px
+HALO = synth.Star(150.0, 150.0, 40.0, 1.0e7)                    # about 1000 e peak: the halo mask ends near 55 px
+SPIKE_KNOTS = [synth.Star(150.3 + d, 150.2, 1.0, 6000) for d in (35, 50, 65, 80)]
+FAR_STARS = [synth.Star(420.3, 400.2, 1.0, 6000), synth.Star(420.3, 120.2, 1.0, 6000),
+             synth.Star(120.3, 420.2, 1.0, 6000)]
+
+
+def _moon_frame():
+    raw = synth.frame(shape=(512, 512), stars=[HALO, *SPIKE_KNOTS, *FAR_STARS], glints=[MOON])
+    return _clean_gray(raw)[0]
+
+
+def test_pick_with_clip_drops_moon_spikes_and_keeps_far_stars():
+    """The 2026-11-24 full-moon night: knots along the moon's spikes were picked as stars."""
+    gray = _moon_frame()
+    cands = pick(gray, clip=0.98 * 65535)
+    for s in SPIKE_KNOTS:
+        assert not _near(cands, s.x, s.y, 3), s
+    for s in FAR_STARS:
+        assert len(_near(cands, s.x, s.y, 1.5)) == 1, s
+
+
+def test_glare_mask_covers_the_moon_but_not_a_clipped_star_core():
+    gray = _moon_frame()
+    gray[99:102, 399:402] = 65535.0                             # a bright star's clipped core: 9 px
+    mask = glare_mask(gray, 0.98 * 65535)
+    assert mask[150, 150] and mask[150, 230]                    # inside 6 x the moon's radius
+    assert not mask[100, 400]
+    assert not mask[400, 400]
 
 
 def test_peak_snr_uses_central_7x7():
