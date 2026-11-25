@@ -46,6 +46,10 @@ Messages from a page (`kind` and fields):
     star        id, state: keep | drop | pin        pin is exclusive
     min_snr     value               clamped to 3..60
     moved       cmd_id              a page-driven motor move finished; frames begun 0.5 s later carry its id
+    set_stretch mode: auto | manual | off, black?, white?, relevel?
+                                    the picture's levels, for every page; measuring never sees them. manual needs
+                                    black and white as shares of full scale (0..1, white > black); auto with
+                                    relevel: true levels again from the next frame
 cmd_id is an int in 0..2**32-1.
 
 Messages to a page:
@@ -63,6 +67,7 @@ Messages to a page:
               (precedence: pinned, dropped, saturated, then kept or weak by snr1)
     progress  what ('pick' | 'exposure_search' | 'region'), message, done; pick also: frame, of, candidates.
               'region': the session moved the first region off a clipped light source (`off_glare`), once
+    stretch   mode ('auto' | 'manual' | 'off'), black, white (shares of full scale; null until Auto has levelled)
     preview   jpeg (base64), width, height (the whole sensor, px), jpeg_width, jpeg_height
     error     message, command
     ended     reason ('done' | 'no_page' | 'idle' | 'failed' | 'stopped')
@@ -131,6 +136,7 @@ MAX_EXPOSURE_S = 3600.0
 PREVIEW_MAX_PX = 1024
 SATURATION_FRACTION = 0.98    # a raw peak at or above this share of full scale is clipped
 CMD_ID_MAX = 2 ** 32 - 1
+STRETCH_MODES = ('auto', 'manual', 'off')
 
 MSG_CONTROLS = 'Only a page with controls can do that.'
 MSG_NO_SESSION = 'No focus session is running.'
@@ -305,6 +311,9 @@ class FocusController(object):
         self._pick_press = None   # epoch of the Pick stars press while a pick runs
         self._search = search
         self._search_on = search is not None
+        self._stretch_mode = 'auto'
+        self._stretch_levels = None  # (black, white) as shares of full scale: Auto's latest or the Manual choice
+        self._stretch_gen = 0        # a new generation makes Auto level again from the next frame
 
         self._active = False
         self._ended = False
@@ -326,6 +335,7 @@ class FocusController(object):
         self._hot = None
         self._stretch = None
         self._stretch_phase = 'linear'
+        self._seen_stretch_gen = 0
         self._measure = None
         self._pending_measure = (None, 0)
         self._search_done = False
@@ -354,6 +364,7 @@ class FocusController(object):
         self._thread.start()
         self._send_state()
         self.link.broadcast_json(self._mode_msg())
+        self.link.broadcast_json(self._stretch_msg())
 
     def end(self, reason: str) -> None:
         with self._lock:
@@ -406,6 +417,7 @@ class FocusController(object):
         for cid in sorted(joined):
             self._send_state(cid)
             self.link.send_json(cid, self._mode_msg())
+            self.link.send_json(cid, self._stretch_msg())
             self.link.send_json(cid, self._stars_msg())
             if self._measure is not None:
                 self.link.send_json(cid, {'kind': 'measure', 'measure': self._measure})
@@ -576,7 +588,8 @@ class FocusController(object):
     @staticmethod
     def _preview_msg(raw, bayer):
         gray = to_gray(raw, bayer)
-        img = preview(gray, Stretch.from_frame(gray))
+        full = float(np.iinfo(raw.dtype).max) if raw.dtype.kind in 'ui' else 65535.0
+        img = preview(gray, Stretch.from_frame(gray, SATURATION_FRACTION * full))  # the moon must not set white
         longest = max(img.shape[:2])
         if longest > PREVIEW_MAX_PX:
             f = PREVIEW_MAX_PX / float(longest)
@@ -621,6 +634,25 @@ class FocusController(object):
         with self._lock:
             self._min_snr = min(max(value, MIN_SNR_RANGE[0]), MIN_SNR_RANGE[1])
         self.link.broadcast_json(self._stars_msg())
+
+    def _cmd_set_stretch(self, cid, msg):
+        mode = msg.get('mode')
+        if mode not in STRETCH_MODES:
+            raise _Invalid('stretch')
+        levels = None
+        if mode == 'manual':
+            black = _num(msg.get('black'), 'black level', 0.0, 1.0)
+            white = _num(msg.get('white'), 'white level', 0.0, 1.0)
+            if white <= black:
+                raise _Invalid('white level')
+            levels = (black, white)
+        with self._lock:
+            if mode == 'manual':
+                self._stretch_levels = levels
+            elif mode == 'auto' and (self._stretch_mode != 'auto' or msg.get('relevel') is True):
+                self._stretch_gen += 1  # level again from the next frame; the levels shown stay until then
+            self._stretch_mode = mode
+        self.link.broadcast_json(self._stretch_msg())
 
     def _cmd_moved(self, cid, msg):
         cmd_id = _cmd_id(msg)
@@ -668,6 +700,12 @@ class FocusController(object):
             'roi': list(self.roi) if self.roi is not None else None,
             **self.limits,
         }
+
+    def _stretch_msg(self):
+        with self._lock:
+            levels = self._stretch_levels
+            return {'kind': 'stretch', 'mode': self._stretch_mode,
+                    'black': levels[0] if levels else None, 'white': levels[1] if levels else None}
 
     def _star_state(self, s, saturation=True) -> str:
         if s['choice'] == 'pin':
@@ -745,6 +783,13 @@ class FocusController(object):
             if self.roi == tuple(new):
                 self.link.broadcast_json({'kind': 'progress', 'what': 'region', 'message': MSG_OFF_GLARE,
                                           'done': True})
+        elif what == 'stretch_levels':
+            _, gen, levels = request
+            with self._lock:
+                if gen != self._stretch_gen or self._stretch_mode != 'auto':
+                    return  # Manual or Off since, or a newer Re-level is on its way
+                self._stretch_levels = levels
+            self.link.broadcast_json(self._stretch_msg())
         elif what == 'search':
             step = request[1]
             with self._lock:
@@ -801,6 +846,9 @@ class FocusController(object):
                 'pick_gen': self._pick_gen,
                 'pick_press': self._pick_press,
                 'search_on': self._search_on,
+                'stretch_mode': self._stretch_mode,
+                'stretch_levels': self._stretch_levels,
+                'stretch_gen': self._stretch_gen,
                 'cmd_id': self.ledger.effective_before(exposure_start),
             }
 
@@ -899,16 +947,7 @@ class FocusController(object):
             self._post(('search', s))
 
         # -- preview -------------------------------------------------------------------------------------------------
-        if self._stretch_phase == 'linear':
-            stretch = Stretch(0.0, full_scale, 1.0)
-            self._stretch_phase = 'pending'
-        elif self._stretch_phase == 'pending':
-            self._stretch = Stretch.from_frame(gray)
-            self._stretch_phase = 'fixed'
-            stretch = self._stretch
-        else:
-            stretch = self._stretch
-        img = preview(gray, stretch)  # a new uint8 image: the clock never touches what was measured
+        img = preview(gray, self._display_stretch(snap, gray, clip, full_scale))  # a new uint8 image: the clock never touches what was measured
         draw_clock(img, capture_time, n)
         self.link.broadcast_frame(pack_frame(encode_jpeg(img), n, capture_time, frame.exposure, frame.gain,
                                              snap['cmd_id']))
@@ -929,6 +968,31 @@ class FocusController(object):
             'rings': rings,
             'message': message,
         })
+
+    def _display_stretch(self, snap, gray, clip, full_scale) -> Stretch:
+        """The levels for this frame's picture. Only the picture: what was measured never sees them.
+
+        Off: linear. Manual: the page's levels. Auto: the first frame after a new region or camera setting is
+        linear, the next one sets the levels (outside the glare) and they stay; Re-level sets them from the next
+        frame."""
+        mode = snap['stretch_mode']
+        if mode == 'off':
+            return Stretch(0.0, full_scale, 1.0)
+        if mode == 'manual':
+            black, white = snap['stretch_levels']
+            return Stretch(black * full_scale, white * full_scale)
+        if snap['stretch_gen'] != self._seen_stretch_gen:
+            self._seen_stretch_gen = snap['stretch_gen']
+            self._stretch_phase = 'pending'
+        if self._stretch_phase == 'linear':
+            self._stretch_phase = 'pending'
+            return Stretch(0.0, full_scale, 1.0)
+        if self._stretch_phase == 'pending':
+            self._stretch = Stretch.from_frame(gray, clip)
+            self._stretch_phase = 'fixed'
+            self._post(('stretch_levels', snap['stretch_gen'],
+                        (self._stretch.black / full_scale, self._stretch.white / full_scale)))
+        return self._stretch
 
     def _switch_measure(self, candidate, immediate):
         if self._measure is None or immediate:

@@ -204,3 +204,35 @@ def test_star_states_in_words():
               '.map(h.starWord)));')
 
     assert got == ['measured', 'too faint', 'left out', 'the only one measured', 'too bright', 'odd']
+
+
+def test_stretch_slider_ends_and_round_trip():
+    got = run('const pos = [0, 1, 250, 500, 750, 999, 1000];'
+              'console.log(JSON.stringify({ends: [h.levelFromSlider(0), h.levelFromSlider(1000)],'
+              ' back: pos.map(p => h.sliderFromLevel(h.levelFromSlider(p))),'
+              ' clamp: [h.levelFromSlider(-5), h.levelFromSlider(2000), h.sliderFromLevel(-1), h.sliderFromLevel(3)]}));')
+
+    assert got['ends'] == [0, 1]
+    assert got['back'] == [0, 1, 250, 500, 750, 999, 1000]
+    assert got['clamp'] == [0, 1, 0, 1000]
+
+
+def test_stretch_slider_gives_the_dark_end_most_of_the_travel():
+    # the moonlit sky sat at 1-5 % of full scale: that band must span a good share of the slider, not a few steps
+    got = run('console.log(JSON.stringify([h.sliderFromLevel(0.01), h.sliderFromLevel(0.05)]));')
+
+    assert got[1] - got[0] >= 150
+    assert 0 < got[0] < got[1] < 1000
+
+
+def test_stretch_sliders_keep_black_under_white():
+    got = run('console.log(JSON.stringify([h.orderSliders(300, 600, "black"), h.orderSliders(700, 600, "black"),'
+              ' h.orderSliders(700, 600, "white"), h.orderSliders(1000, 1000, "black"), h.orderSliders(0, 0, "white")]));')
+
+    assert got == [[300, 600], [700, 701], [599, 600], [999, 1000], [0, 1]]
+
+
+def test_stretch_levels_in_words():
+    got = run('console.log(JSON.stringify([h.fmtLevel(0.0025), h.fmtLevel(0.034), h.fmtLevel(0.5), h.fmtLevel(null)]));')
+
+    assert got == ['0.25 %', '3.4 %', '50 %', '–']

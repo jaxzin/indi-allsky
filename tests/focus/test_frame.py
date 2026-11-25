@@ -7,6 +7,8 @@ import pytest
 from indi_allsky.focus import frame
 from indi_allsky.focus.frame import HEADER
 from indi_allsky.focus.frame import Stretch
+from indi_allsky.focus.measure import to_gray
+from tests.focus import synth
 
 
 def test_decode_u16_stream():
@@ -90,6 +92,43 @@ def test_stretch_from_frame_levels():
     assert 2000 < s.white < 2500
     out = frame.preview(g, s)
     assert out.max() == 255
+
+
+CLIP = 0.98 * 65535.0
+
+
+def test_auto_stretch_ignores_the_moon():
+    # a clipped disc with a wide halo, and faint stars far from it
+    moon = synth.Glint(150.0, 150.0, 15.0, 80000)
+    halo = synth.Star(150.0, 150.0, 40.0, 1.0e7)
+    stars = [synth.Star(420.3, 400.2, 1.0, 6000), synth.Star(420.3, 120.2, 1.0, 6000)]
+    gray = to_gray(synth.frame(shape=(512, 512), stars=[halo, *stars], glints=[moon]), 'RGGB')
+    sky = float(np.median(gray))
+
+    everything = Stretch.from_frame(gray)
+    auto = Stretch.from_frame(gray, clip=CLIP)
+
+    assert everything.white >= CLIP * 0.9           # today: the moon sets white, and the sky is black
+    assert sky < auto.white < sky + 0.1 * (everything.white - sky)
+    assert auto.black == pytest.approx(everything.black, rel=0.05)
+
+
+def test_auto_stretch_when_the_glare_fills_the_frame():
+    gray = np.full((128, 128), 65535, np.uint16)
+    gray[:, :8] = 3000                              # a sliver of sky, under the glare disc's reach
+
+    s = Stretch.from_frame(gray, clip=CLIP)
+
+    assert s.black < s.white <= CLIP
+
+
+def test_auto_stretch_white_never_over_the_clip():
+    rng = np.random.default_rng(3)
+    gray = rng.normal(30000, 8000, (200, 200)).clip(0, 60000).astype(np.uint16)  # median + 60 sigma >> full scale
+
+    s = Stretch.from_frame(gray, clip=CLIP)
+
+    assert s.white == pytest.approx(CLIP)
 
 
 def test_clock_height_is_one_fifteenth():

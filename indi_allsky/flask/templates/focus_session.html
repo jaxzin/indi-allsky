@@ -144,6 +144,28 @@
                 <button type="button" id="fs-exp-btn" class="tw:btn tw:btn-sm" aria-expanded="false">Exposure &ndash; &#x25BE;</button>
                 <button type="button" id="fs-gain-btn" class="tw:btn tw:btn-sm" aria-expanded="false">Gain &ndash; &#x25BE;</button>
                 <button type="button" id="fs-region-btn" class="tw:btn tw:btn-sm">Move region</button>
+                <button type="button" id="fs-stretch-btn" class="tw:btn tw:btn-sm" aria-expanded="false">Stretch Auto &#x25BE;</button>
+            </div>
+            <div id="fs-stretch-pop" class="fs-panel fs-slider" hidden>
+                <div class="fs-row" role="group" aria-label="Stretch">
+                    <button type="button" id="fs-stretch-auto" class="tw:btn tw:btn-sm" aria-pressed="true">Auto</button>
+                    <button type="button" id="fs-stretch-manual" class="tw:btn tw:btn-sm" aria-pressed="false">Manual</button>
+                    <button type="button" id="fs-stretch-off" class="tw:btn tw:btn-sm" aria-pressed="false">Off</button>
+                </div>
+                <div id="fs-stretch-auto-row" class="fs-row tw:mt-2">
+                    <span id="fs-stretch-auto-v" class="fs-muted"></span>
+                    <button type="button" id="fs-relevel" class="tw:btn tw:btn-sm">Re-level</button>
+                </div>
+                <div id="fs-stretch-manual-row" class="tw:mt-2" hidden>
+                    <label for="fs-black">Black <b id="fs-black-v"></b></label>
+                    <input type="range" id="fs-black" class="tw:range tw:range-primary" min="0" max="1000" step="1" value="0">
+                    <label for="fs-white">White <b id="fs-white-v"></b></label>
+                    <input type="range" id="fs-white" class="tw:range tw:range-primary" min="0" max="1000" step="1" value="1000">
+                </div>
+                <div class="fs-sub fs-muted tw:mt-2">Changes the picture only, for everyone watching. The measurements stay the same.</div>
+                <div class="fs-row tw:mt-2">
+                    <button type="button" id="fs-stretch-close" class="tw:btn tw:btn-sm tw:btn-ghost">Close</button>
+                </div>
             </div>
             <div id="fs-cam-pop" class="fs-panel fs-slider" hidden>
                 <label for="fs-exp">Exposure <b id="fs-exp-v"></b></label>

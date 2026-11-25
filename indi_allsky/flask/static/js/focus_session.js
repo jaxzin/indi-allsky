@@ -267,7 +267,48 @@
         return Object.prototype.hasOwnProperty.call(STAR_WORDS, state) ? STAR_WORDS[state] : String(state);
     }
 
+    // Stretch sliders: positions 0..SLIDER_MAX on a log-like scale over the share of full scale, so the dark end,
+    // where the sky sits (about 1-5 % of full scale), gets most of the travel. 0 -> 0, SLIDER_MAX -> 1.
+    var SLIDER_MAX = 1000;
+    var LEVEL_DECADES = 4;
+    function levelFromSlider(pos) {
+        var p = Math.min(1, Math.max(0, Number(pos) / SLIDER_MAX));
+        return (Math.pow(10, LEVEL_DECADES * p) - 1) / (Math.pow(10, LEVEL_DECADES) - 1);
+    }
+    function sliderFromLevel(level) {
+        var v = Math.min(1, Math.max(0, Number(level)));
+        return Math.round(SLIDER_MAX * Math.log(1 + v * (Math.pow(10, LEVEL_DECADES) - 1)) /
+                          Math.log(Math.pow(10, LEVEL_DECADES)));
+    }
+    // Black stays under white: the slider that did not move gives way, one step past the one that did.
+    function orderSliders(black, white, moved) {
+        var b = Math.min(SLIDER_MAX, Math.max(0, Math.round(black)));
+        var w = Math.min(SLIDER_MAX, Math.max(0, Math.round(white)));
+        if (b < w) {
+            return [b, w];
+        }
+        if (moved === 'black') {
+            b = Math.min(b, SLIDER_MAX - 1);
+            return [b, b + 1];
+        }
+        w = Math.max(w, 1);
+        return [w - 1, w];
+    }
+    function fmtLevel(level) {
+        if (!known(level)) {
+            return '–';
+        }
+        var pct = level * 100;
+        if (pct < 1) {
+            return pct.toFixed(2) + ' %';
+        }
+        return (pct < 10 ? pct.toFixed(1) : pct.toFixed(0)) + ' %';
+    }
+    var STRETCH_NAMES = {auto: 'Auto', manual: 'Manual', off: 'Off'};
+
     var pure = {
+        levelFromSlider: levelFromSlider, sliderFromLevel: sliderFromLevel, orderSliders: orderSliders,
+        fmtLevel: fmtLevel,
         HEADER_SIZE: HEADER_SIZE, parseHeader: parseHeader, bestOffset: bestOffset, clockSample: clockSample,
         statusState: statusState, endedText: endedText, nearestRing: nearestRing, nextCmdId: nextCmdId,
         fmtAge: fmtAge, fmtExposure: fmtExposure, fmtGain: fmtGain, liveText: liveText,
@@ -323,7 +364,10 @@
         preview: null,              // {roiKey} while a whole-sensor picture is wanted
         big: false,
         trace: [], best: null, traceMeasure: null,
-        warnUntil: null, lastKeep: 0
+        warnUntil: null, lastKeep: 0,
+        stretch: {mode: 'auto', black: null, white: null},
+        stretchHeldUntil: 0,        // ms: this page's slider input wins over incoming levels until then
+        stretchSentAt: 0, stretchTimer: null
     };
 
     function nowS() {
@@ -468,6 +512,7 @@
         case 'reading': onReading(msg); break;
         case 'measure': onMeasure(msg); break;
         case 'stars': onStars(msg); break;
+        case 'stretch': onStretch(msg); break;
         case 'progress': onProgress(msg); break;
         case 'preview': onPreview(msg); break;
         case 'error': onError(msg); break;
@@ -991,6 +1036,88 @@
         show($id('fs-cam-pop'), false);
     }
 
+    // ---- stretch: the picture's levels, shared by every page --------------------------------------------------
+    var STRETCH_SEND_MS = 100;  // slider sends: at most this often, and the last position always goes
+    var STRETCH_HOLD_MS = 1000; // after this page's own slider input, incoming levels leave the sliders alone
+
+    function onStretch(msg) {
+        if (!Object.prototype.hasOwnProperty.call(STRETCH_NAMES, msg.mode)) {
+            return;
+        }
+        S.stretch = {mode: msg.mode, black: known(msg.black) ? msg.black : null,
+                     white: known(msg.white) ? msg.white : null};
+        renderStretch(Date.now() >= S.stretchHeldUntil);
+    }
+
+    function renderStretch(moveSliders) {
+        var st = S.stretch;
+        var btn = $id('fs-stretch-btn');
+        if (!btn) {
+            return;  // a watcher's page has no stretch controls
+        }
+        setText(btn, 'Stretch ' + STRETCH_NAMES[st.mode] + ' ▾');
+        ['auto', 'manual', 'off'].forEach(function (m) {
+            $id('fs-stretch-' + m).setAttribute('aria-pressed', String(st.mode === m));
+            $id('fs-stretch-' + m).classList.toggle('tw:btn-active', st.mode === m);
+        });
+        show($id('fs-stretch-auto-row'), st.mode === 'auto');
+        show($id('fs-stretch-manual-row'), st.mode === 'manual');
+        setText($id('fs-stretch-auto-v'), st.black === null ? 'Levelling…' :
+                'Black ' + fmtLevel(st.black) + ' · White ' + fmtLevel(st.white));
+        if (moveSliders && st.mode === 'manual' && st.black !== null) {
+            $id('fs-black').value = sliderFromLevel(st.black);
+            $id('fs-white').value = sliderFromLevel(st.white);
+        }
+        showLevels();
+    }
+
+    function showLevels() {
+        setText($id('fs-black-v'), fmtLevel(levelFromSlider($id('fs-black').value)));
+        setText($id('fs-white-v'), fmtLevel(levelFromSlider($id('fs-white').value)));
+    }
+
+    function openStretch() {
+        var pop = $id('fs-stretch-pop');
+        show(pop, pop.hidden);
+        $id('fs-stretch-btn').setAttribute('aria-expanded', String(!pop.hidden));
+        renderStretch(true);
+    }
+
+    function sendManual() {
+        S.stretchTimer = null;
+        S.stretchSentAt = Date.now();
+        send({kind: 'set_stretch', mode: 'manual',
+              black: levelFromSlider($id('fs-black').value), white: levelFromSlider($id('fs-white').value)});
+    }
+
+    function onLevelInput(moved) {
+        var b = $id('fs-black');
+        var w = $id('fs-white');
+        var pair = orderSliders(Number(b.value), Number(w.value), moved);
+        b.value = pair[0];
+        w.value = pair[1];
+        S.stretchHeldUntil = Date.now() + STRETCH_HOLD_MS;
+        showLevels();
+        if (S.stretchTimer === null) {
+            var wait = Math.max(0, S.stretchSentAt + STRETCH_SEND_MS - Date.now());
+            S.stretchTimer = setTimeout(sendManual, wait);
+        }
+    }
+
+    function chooseStretch(mode) {
+        if (mode === 'manual') {
+            // start from the levels in the picture now, so it does not jump
+            var st = S.stretch;
+            var pair = st.black !== null ? [sliderFromLevel(st.black), sliderFromLevel(st.white)] : [0, SLIDER_MAX];
+            pair = orderSliders(pair[0], pair[1], 'black');
+            $id('fs-black').value = pair[0];
+            $id('fs-white').value = pair[1];
+            sendManual();
+        } else {
+            send({kind: 'set_stretch', mode: mode});
+        }
+    }
+
     function roiKey(roi) {
         return Array.isArray(roi) ? roi.join(',') : 'none';
     }
@@ -1270,6 +1397,7 @@
         closeRegion();
         setBig(false);
         show($id('fs-cam-pop'), false);
+        show($id('fs-stretch-pop'), false);
         show($id('fs-live'), false);
         show($id('fs-idle'), true);
         loadNextImage();
@@ -1375,6 +1503,17 @@
         on('fs-exp', 'input', function () { camTouched.exp = true; showCamera(); });
         on('fs-gain', 'input', function () { camTouched.gain = true; showCamera(); });
         on('fs-apply', 'click', applyCamera);
+        on('fs-stretch-btn', 'click', openStretch);
+        on('fs-stretch-close', 'click', function () {
+            show($id('fs-stretch-pop'), false);
+            $id('fs-stretch-btn').setAttribute('aria-expanded', 'false');
+        });
+        ['auto', 'manual', 'off'].forEach(function (m) {
+            on('fs-stretch-' + m, 'click', function () { chooseStretch(m); });
+        });
+        on('fs-relevel', 'click', function () { send({kind: 'set_stretch', mode: 'auto', relevel: true}); });
+        on('fs-black', 'input', function () { onLevelInput('black'); });
+        on('fs-white', 'input', function () { onLevelInput('white'); });
         on('fs-region-btn', 'click', openRegion);
         on('fs-region-cancel', 'click', closeRegion);
         if ($id('fs-region-box')) {

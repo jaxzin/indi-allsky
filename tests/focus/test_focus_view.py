@@ -195,7 +195,7 @@ def test_watchers_get_no_controls(page):
         assert 'No focus session is running. An admin can start one.' in html
         for element in ('focus-start', 'fs-done', 'fs-next', 'fs-pick', 'fs-keep-going', 'fs-apply', 'fs-region',
                         'fs-exp-btn', 'fs-region-btn', 'fs-snr', 'fs-stars-chip', 'FOCUS_CCW', 'FOCUS_CW',
-                        'STEP_DEGREES'):
+                        'STEP_DEGREES', 'fs-stretch-btn', 'fs-stretch-pop', 'fs-relevel', 'fs-black', 'fs-white'):
             assert 'id="{0:s}"'.format(element) not in html, element
         assert 'js/focus_session.js' in html  # they still watch
 

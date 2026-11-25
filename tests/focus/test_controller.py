@@ -344,6 +344,118 @@ def test_set_camera_restarts_and_resets_stretch(session, source, monkeypatch):
     assert used[4] != linear
 
 
+@pytest.fixture
+def stretches(monkeypatch):
+    """Every Stretch the worker drew a picture with, in order."""
+    used = []
+    real = controller_mod.preview
+
+    def spy(gray, stretch):
+        used.append(stretch)
+        return real(gray, stretch)
+
+    monkeypatch.setattr(controller_mod, 'preview', spy)
+    return used
+
+
+def _measured(r):
+    return {k: v for k, v in r.items() if k not in ('frame', 'capture_time')}
+
+
+def test_stretch_starts_auto_and_reports_its_levels(session, source, stretches):
+    ctrl, page = session
+    first = page.json('stretch')
+    assert first == {'kind': 'stretch', 'mode': 'auto', 'black': None, 'white': None}
+    for n in (1, 2):
+        source.frames.put(raw_frame(GRID, t_end=1000.0 + 2 * n, exposure=2.0))
+        reading(page, n, ctrl)
+    levels = page.json('stretch', pump=ctrl.service)
+    assert levels['mode'] == 'auto'
+    assert levels['black'] == pytest.approx(stretches[1].black / 65535.0)
+    assert levels['white'] == pytest.approx(stretches[1].white / 65535.0)
+    assert 0.0 <= levels['black'] < levels['white'] <= 0.98
+
+
+def test_stretch_modes_change_only_the_picture(session, source, stretches):
+    ctrl, page = session
+    readings = []
+    n = 0
+
+    def one():
+        nonlocal n
+        n += 1
+        source.frames.put(raw_frame(GRID, t_end=1000.0 + 2 * n, exposure=2.0))
+        readings.append(_measured(reading(page, n, ctrl)))
+
+    one()
+    one()                                                           # Auto: linear, then levelled
+    ctrl.handle(page.cid, {'kind': 'set_stretch', 'mode': 'manual', 'black': 0.01, 'white': 0.2})
+    assert page.json('stretch', mode='manual') == {'kind': 'stretch', 'mode': 'manual', 'black': 0.01, 'white': 0.2}
+    one()
+    assert stretches[-1] == Stretch(0.01 * 65535.0, 0.2 * 65535.0)
+    ctrl.handle(page.cid, {'kind': 'set_stretch', 'mode': 'off'})
+    assert page.json('stretch', mode='off')['mode'] == 'off'
+    one()
+    assert stretches[-1] == Stretch(0.0, 65535.0, 1.0)
+
+    assert all(r == readings[0] for r in readings)
+
+
+def test_relevel_levels_from_the_next_frame(session, source, stretches):
+    ctrl, page = session
+    for n in (1, 2):
+        source.frames.put(raw_frame(GRID, t_end=1000.0 + 2 * n, exposure=2.0))
+        reading(page, n, ctrl)
+    before = stretches[-1]
+    ctrl.handle(page.cid, {'kind': 'set_stretch', 'mode': 'auto', 'relevel': True})
+    page.json('stretch', mode='auto')
+    # a brighter sky: the new levels must come from this frame, with no linear frame first
+    source.frames.put(raw_frame(GRID, t_end=1006.0, exposure=2.0, background=8000.0))
+    reading(page, 3, ctrl)
+    assert stretches[-1] != before
+    assert stretches[-1].gamma == pytest.approx(0.8)
+    assert stretches[-1].black > before.black
+
+
+def test_manual_levels_survive_a_camera_change(session, source, stretches):
+    ctrl, page = session
+    ctrl.handle(page.cid, {'kind': 'set_stretch', 'mode': 'manual', 'black': 0.05, 'white': 0.5})
+    ctrl.handle(page.cid, {'kind': 'set_camera', 'exposure': 4.0, 'gain': 50, 'cmd_id': 3})
+    source.frames.put(raw_frame(GRID, t_end=1010.0, exposure=4.0, gain=50.0))
+    reading(page, 1, ctrl)
+    assert stretches[-1] == Stretch(0.05 * 65535.0, 0.5 * 65535.0)
+
+
+def test_a_joining_page_gets_the_stretch(session, connect):
+    ctrl, page = session
+    ctrl.handle(page.cid, {'kind': 'set_stretch', 'mode': 'manual', 'black': 0.1, 'white': 0.3})
+    _, late = connect(controls=False)
+    got = late.json('stretch', pump=ctrl.service)
+    assert (got['mode'], got['black'], got['white']) == ('manual', 0.1, 0.3)
+
+
+def test_bad_stretch_values_get_an_error(session):
+    ctrl, page = session
+    page.json('stretch')
+    for msg in ({'kind': 'set_stretch', 'mode': 'loud'},
+                {'kind': 'set_stretch', 'mode': 'manual', 'black': 0.5, 'white': 0.5},
+                {'kind': 'set_stretch', 'mode': 'manual', 'black': 0.2, 'white': 1.5},
+                {'kind': 'set_stretch', 'mode': 'manual', 'black': -0.1, 'white': 0.5},
+                {'kind': 'set_stretch', 'mode': 'manual', 'black': True, 'white': 0.5},
+                {'kind': 'set_stretch', 'mode': 'manual'}):
+        ctrl.handle(page.cid, msg)
+        assert page.json('error')['command'] == 'set_stretch'
+    assert not [m for m in page.drain() if m[0] == 'json' and m[1].get('kind') == 'stretch']
+
+
+def test_watcher_cannot_set_the_stretch(session, connect):
+    ctrl, page = session
+    wid, watcher = connect(controls=False)
+    ctrl.handle(wid, {'kind': 'set_stretch', 'mode': 'off'})
+    assert watcher.json('error')['command'] == 'set_stretch'
+    assert ctrl._stretch_msg()['mode'] == 'auto'
+
+
 # --- what the number shows ------------------------------------------------------------------------------------------
 
 def test_contrast_when_no_stars_and_bright(session, source):

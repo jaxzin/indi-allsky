@@ -17,6 +17,7 @@ from typing import Tuple
 import cv2
 import numpy as np
 
+from .measure import glare_mask
 from .measure import noise_sigma
 
 try:
@@ -31,6 +32,8 @@ STRETCH_BLACK_PERCENTILE = 5.0
 STRETCH_WHITE_PERCENTILE = 99.995
 STRETCH_WHITE_SIGMA = 60.0
 STRETCH_GAMMA = 0.8
+STRETCH_MIN_KEPT = 0.01       # Auto's levels: fewer pixels than this share outside the glare mask, and it is ignored
+STRETCH_NOISE_SAMPLES = 65536  # Auto's noise: from at most about this many of the kept pixels
 
 HEADER_MAGIC = b'IAFF'
 HEADER_VERSION = 1
@@ -73,14 +76,33 @@ class Stretch:
     gamma: float = STRETCH_GAMMA
 
     @classmethod
-    def from_frame(cls, gray: np.ndarray) -> Stretch:
-        """Black just under the sky, white well above the stars' noise floor (the prototype's levels)."""
-        black = float(np.percentile(gray, STRETCH_BLACK_PERCENTILE))
-        white = max(
-            float(np.percentile(gray, STRETCH_WHITE_PERCENTILE)),
-            float(np.median(gray)) + STRETCH_WHITE_SIGMA * noise_sigma(gray),
-        )
-        return cls(black, white)
+    def from_frame(cls, gray: np.ndarray, clip: Optional[float] = None) -> Stretch:
+        """Black just under the sky, white well above the stars' noise floor (the prototype's levels).
+
+        clip: the clipped level in the frame's counts. With it, the levels come from the pixels outside the glare
+        mask (a clipped light such as the moon, and its halo), and white stays at or under `clip`. Without it, from
+        every pixel."""
+        if clip is None:
+            black = float(np.percentile(gray, STRETCH_BLACK_PERCENTILE))
+            white = max(
+                float(np.percentile(gray, STRETCH_WHITE_PERCENTILE)),
+                float(np.median(gray)) + STRETCH_WHITE_SIGMA * noise_sigma(gray),
+            )
+            return cls(black, white)
+
+        keep = ~glare_mask(gray, clip) & (gray < clip)
+        if np.count_nonzero(keep) < STRETCH_MIN_KEPT * gray.size:
+            keep = gray < clip  # the glare covers (nearly) the whole frame: drop only the clipped pixels
+        values = gray[keep] if np.any(keep) else gray.ravel()
+        values = values.astype(np.float64)
+        black = float(np.percentile(values, STRETCH_BLACK_PERCENTILE))
+        median = float(np.median(values))
+        # the noise from the kept pixels: over the whole frame the glare's slope would count as noise
+        step = max(1, values.size // STRETCH_NOISE_SAMPLES)
+        sigma = 1.4826 * float(np.median(np.abs(values[::step] - median))) + 1e-6
+        white = max(float(np.percentile(values, STRETCH_WHITE_PERCENTILE)), median + STRETCH_WHITE_SIGMA * sigma)
+        white = min(white, float(clip))
+        return cls(black, max(white, black + 1.0))
 
 
 def preview(gray: np.ndarray, stretch: Optional[Stretch]) -> np.ndarray:
