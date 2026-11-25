@@ -2,7 +2,8 @@
  *
  * Sections: pure helpers (no DOM; tests/focus/test_focus_page_js.py runs them with node), then, in the browser only:
  * page state, connection and clock, frames, status line, the number, rings and stars, camera and region controls,
- * motor and hand-turned rigs, idle warning, the idle view, and start-up.
+ * loading signs, the lens, graph and autofocus (capture moves the lens; this page only sends commands), the session's
+ * steps, the hand-turned rig's trace, idle warning, the idle view, and start-up.
  *
  * Message data is never put into the page as HTML: text goes in with textContent, rings are built with
  * createElementNS.
@@ -149,23 +150,61 @@
         return 'Live video · ' + n + (n === 1 ? ' picture a second' : ' pictures a second');
     }
 
-    // -- commands not in the picture yet: [{id, kind}], kind 'motor' | 'camera' | 'region'. Each returns a new list.
+    // -- commands this page is waiting on: [{id, kind, btn?}]. Each returns a new list.
+    // Picture kinds ('motor' | 'camera' | 'region') wait for a picture that shows them: the status line says "not in
+    // the picture yet" and the number dims. The others ('autofocus', 'stop', 'graph', 'pick', 'tune') only wait for
+    // capture to answer. An entry with `btn` shows a spinner on that button until capture answers (`answered`).
+    // A command the contract gives no id (stop, clear_graph, pick_stars, tune) has id null.
 
-    function pendingAdd(list, id, kind) {
-        return list.concat([{id: id, kind: kind}]);
+    var PICTURE_KINDS = {motor: true, camera: true, region: true};
+
+    function pendingAdd(list, id, kind, btn) {
+        var p = {id: id, kind: kind};
+        if (btn) {
+            p.btn = btn;
+        }
+        return list.concat([p]);
     }
 
     // A picture marked cmdId shows every command up to and including it.
     function pendingShown(list, cmdId) {
-        return list.filter(function (p) { return p.id > cmdId; });
+        return list.filter(function (p) { return typeof p.id !== 'number' || p.id > cmdId; });
     }
 
     function pendingDrop(list, id) {
         return list.filter(function (p) { return p.id !== id; });
     }
 
+    function pendingDropKind(list, kind) {
+        return list.filter(function (p) { return p.kind !== kind; });
+    }
+
+    // The newest entry the status line and the number wait on, or null.
+    function pendingPicture(list) {
+        for (var i = list.length - 1; i >= 0; i--) {
+            if (PICTURE_KINDS[list[i].kind]) {
+                return list[i];
+            }
+        }
+        return null;
+    }
+
+    // Whether a button still waits for capture's answer.
+    function pendingSpins(list, btn) {
+        return list.some(function (p) { return p.btn === btn && !p.answered; });
+    }
+
+    // Capture answered the command with this id: its button stops spinning (a picture kind still waits for its
+    // picture).
+    function pendingAnswered(list, id) {
+        return list.map(function (p) {
+            return p.id === id && typeof id === 'number' ? Object.assign({}, p, {answered: true}) : p;
+        }).filter(function (p) { return !(p.answered && !PICTURE_KINDS[p.kind]); });
+    }
+
     // An error refusing a command: drop that command by its id; with no id, the newest of the command's kind.
-    var COMMAND_KIND = {set_camera: 'camera', set_region: 'region', moved: 'motor'};
+    var COMMAND_KIND = {set_camera: 'camera', set_region: 'region', move_to: 'motor', nudge: 'motor', back: 'motor',
+                        autofocus: 'autofocus', stop: 'stop', clear_graph: 'graph', pick_stars: 'pick', tune: 'tune'};
     function pendingRefused(list, command, cmdId) {
         if (typeof cmdId === 'number') {
             return pendingDrop(list, cmdId);
@@ -306,14 +345,167 @@
     }
     var STRETCH_NAMES = {auto: 'Auto', manual: 'Manual', off: 'Off'};
 
+    // -- the lens, the graph and autofocus (amendments 8 and 11; contract sections 4 to 6) -------------------------
+
+    // Steps from the session start, signed: '+62', '-40', '0'.
+    function signed(n) {
+        var r = Math.round(n);
+        return r > 0 ? '+' + r : String(r);
+    }
+
+    // The fitted curve at x: min(P, sqrt(a^2 + (k (x - c))^2)).
+    function fitModel(fit, x) {
+        var d = fit.k * (x - fit.c);
+        return Math.min(fit.P, Math.sqrt(fit.a * fit.a + d * d));
+    }
+
+    // A fit with numbers to draw (a fit capture marked not ok still has its curve), else null.
+    function drawableFit(fit) {
+        if (!fit || typeof fit !== 'object') {
+            return null;
+        }
+        return known(fit.c) && known(fit.a) && known(fit.k) && known(fit.P) ? fit : null;
+    }
+
+    // `state.motor`: {configured, ok, reason}. An older capture sent a bare bool (configured, and so ok).
+    function motorInfo(m) {
+        if (m && typeof m === 'object') {
+            return {configured: m.configured === true, ok: m.ok === true,
+                    reason: typeof m.reason === 'string' && m.reason ? m.reason : null};
+        }
+        return {configured: m === true, ok: m === true, reason: null};
+    }
+
+    var FRAME_SPAN_STEPS = 8;   // indi_allsky/focus/autofocus.py: one frame smears over at most this many steps
+
+    // Autofocus's time, worked out as capture does (contract section 4, c_guess = here), from a `lens` message and
+    // the exposure. Whole seconds, or null without the numbers.
+    function autofocusEstimate(lens, exposure) {
+        if (!lens || !known(lens.position) || !known(lens.limit) || !known(lens.speed) || lens.speed <= 0 ||
+                !known(exposure) || exposure <= 0) {
+            return null;
+        }
+        var here = lens.position;
+        var reach = Array.isArray(lens.reachable) && lens.reachable.length === 2 ? lens.reachable :
+            [-lens.limit + (lens.slack || 0), lens.limit];
+        var window_ = Math.round(lens.limit / 2);
+        var start = Math.max(reach[0], here - window_);
+        var end = Math.min(reach[1], here + window_);
+        var rate = Math.min(lens.speed, FRAME_SPAN_STEPS / exposure);
+        var s = (Math.abs(here - start) + (lens.slack || 0)) / lens.speed + (end - start) / rate + 3 +
+            Math.abs(end - here) / lens.speed;
+        return Math.ceil(s);
+    }
+
+    function autofocusLabel(seconds) {
+        return known(seconds) && seconds > 0 ? 'Autofocus · about ' + Math.round(seconds) + ' s' : 'Autofocus';
+    }
+
+    // A graph target: inside what the lens can reach, snapped to best focus when within snapPx of it, whole steps.
+    function graphTarget(x, reach, fit, pxPerStep, snapPx) {
+        if (fit && fit.ok && known(fit.c) && Math.abs(x - fit.c) * pxPerStep <= snapPx) {
+            x = fit.c;
+        }
+        if (Array.isArray(reach) && reach.length === 2) {
+            x = Math.min(reach[1], Math.max(reach[0], x));
+        }
+        return Math.round(x);
+    }
+
+    // The y axis top: y starts at 0 (amendment 11); the top takes in the points (98th percentile, so one wild
+    // reading does not squash the rest), the plateau, and never less than `floor`.
+    function graphTop(values, fit, floor) {
+        var top = floor;
+        if (values.length) {
+            var sorted = values.slice().sort(function (a, b) { return a - b; });
+            top = Math.max(top, sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.98))] * 1.15);
+        }
+        if (fit && known(fit.P) && fit.P < 1e3) {
+            top = Math.max(top, fit.P * 1.1);
+        }
+        return top;
+    }
+
+    // A point's colour by age: green when new, dark purple from FADE_S on.
+    var FADE_S = 2;
+    var FADE_FROM = [74, 222, 128];   // #4ade80
+    var FADE_TO = [109, 40, 217];     // #6d28d9
+    function fadeColor(age) {
+        var t = Math.min(1, Math.max(0, age / FADE_S));
+        var c = FADE_FROM.map(function (v, i) { return Math.round(v + (FADE_TO[i] - v) * t); });
+        return 'rgb(' + c.join(',') + ')';
+    }
+
+    // The session's steps across the top (Gitea issue 4). With a motor: Tune, Pick stars, Autofocus, Check; without:
+    // Tune, Pick stars, Focus by hand. Check is current after an autofocus that finished, or once the lens moved
+    // after a pick; it never completes (leaving is End session).
+    function sessionSteps(o) {
+        var keys = o.motor ? ['tune', 'pick', 'autofocus', 'check'] : ['tune', 'pick', 'hand'];
+        var current;
+        if (!o.stars) {
+            current = o.tuning && !o.picking ? 'tune' : 'pick';
+        } else if (!o.motor) {
+            current = 'hand';
+        } else if (o.afRunning) {
+            current = 'autofocus';
+        } else {
+            current = o.checking ? 'check' : 'autofocus';
+        }
+        var at = keys.indexOf(current);
+        return keys.map(function (k, i) {
+            var state = i < at ? 'done' : i === at ? 'current' : 'todo';
+            if (k === 'autofocus' && state === 'done' && !o.afDone) {
+                state = 'skipped';  // moved by hand after the pick: Autofocus was never run
+            }
+            return {key: k, label: STEP_LABELS[k], state: state};
+        });
+    }
+    var STEP_LABELS = {tune: 'Tune', pick: 'Pick stars', autofocus: 'Autofocus', check: 'Check',
+                       hand: 'Focus by hand'};
+
+    var STAGES = ['start', 'scan', 'fit', 'park'];
+    var STAGE_WORDS = {start: 'Moving to the start', scan: 'Scanning outward', fit: 'Finding best focus',
+                       park: 'Moving to best focus'};
+    function stageWords(stage) {
+        return Object.prototype.hasOwnProperty.call(STAGE_WORDS, stage) ? STAGE_WORDS[stage] : String(stage);
+    }
+
+    // Autofocus's own rows while it runs: [{key, words, state}], the scan row with its frame count.
+    function autofocusRows(stages, stage, columns) {
+        var list = Array.isArray(stages) && stages.length ? stages : STAGES;
+        var at = list.indexOf(stage);
+        return list.map(function (k, i) {
+            var words = stageWords(k);
+            if (k === 'scan' && known(columns) && i <= at) {
+                words += '  (' + columns + (columns === 1 ? ' frame)' : ' frames)');
+            }
+            return {key: k, words: words, state: at < 0 ? 'todo' : i < at ? 'done' : i === at ? 'current' : 'todo'};
+        });
+    }
+
+    // Seconds left from an estimate taken at t0. A newer estimate never makes the time left jump up.
+    function secondsLeft(t0, estimate, now) {
+        if (!known(t0) || !known(estimate)) {
+            return null;
+        }
+        return Math.max(0, estimate - (now - t0));
+    }
+
     var pure = {
+        signed: signed, fitModel: fitModel, drawableFit: drawableFit, motorInfo: motorInfo,
+        autofocusEstimate: autofocusEstimate, autofocusLabel: autofocusLabel, graphTarget: graphTarget,
+        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, autofocusRows: autofocusRows,
+        secondsLeft: secondsLeft, stageWords: stageWords,
+        pendingDropKind: pendingDropKind, pendingPicture: pendingPicture, pendingSpins: pendingSpins,
+        pendingAnswered: pendingAnswered,
         levelFromSlider: levelFromSlider, sliderFromLevel: sliderFromLevel, orderSliders: orderSliders,
         fmtLevel: fmtLevel,
         HEADER_SIZE: HEADER_SIZE, parseHeader: parseHeader, bestOffset: bestOffset, clockSample: clockSample,
         statusState: statusState, endedText: endedText, nearestRing: nearestRing, nextCmdId: nextCmdId,
         fmtAge: fmtAge, fmtExposure: fmtExposure, fmtGain: fmtGain, liveText: liveText,
         pendingAdd: pendingAdd, pendingShown: pendingShown, pendingDrop: pendingDrop, pendingRefused: pendingRefused,
-        exposureChoices: exposureChoices, gainRange: gainRange, clampGain: clampGain, expectedGap: expectedGap, regionBox: regionBox,
+        exposureChoices: exposureChoices, gainRange: gainRange, clampGain: clampGain, expectedGap: expectedGap,
+        regionBox: regionBox,
         starWord: starWord, canMoveRegion: canMoveRegion
     };
     if (typeof module !== 'undefined' && module.exports) {
@@ -337,10 +529,16 @@
         'camera': 'New exposure and gain · not in the picture yet',
         'region': 'Region moving · not in the picture yet'
     };
+    var SPIN_TIMEOUT_MS = 15000;    // a button never spins longer than this, whatever capture does
+    var MOTOR_SHOWN_MS = 3000;      // after the lens rests, "not in the picture yet" gives up after at least this
+    var SNAP_PX = 6;                // a graph release this near best focus snaps to it (spec 6.6 item 5)
+    var GRAPH_POINTS_MAX = 20000;   // the page's cap on graph points, like capture's
+    var MSG_SLACK = 'taking up gear slack';
+    var MSG_PICK_FIRST = 'Pick stars first';
+    var MSG_NEEDS_STARS = 'Autofocus needs stars';
     var MSG_FIRST = 'Waiting for the first picture';
     var MSG_STALLED = 'No new picture · check the camera';
     var MSG_NOT_CONNECTED = 'Not connected to the capture program yet. Try again in a moment.';
-    var MSG_MOVE_FAILED = 'The lens did not move.';
     var MSG_WARN = 'Nobody has touched this page for a while. Normal pictures resume in {0} s.';
     var MSG_WARN_WATCHER = 'Nobody is using the focus controls. The focus session ends in {0} s unless an admin ' +
         'keeps it going.';
@@ -354,12 +552,13 @@
         ws: null, retry: 0, retryTimer: null, rejoined: false,
         session: 'idle', controls: false, rig: null,
         mode: null, reading: null, stars: [], minSnr: 8, snrHeld: null, snrTimer: null, picking: false, tuning: false,
+        searching: false,
         drawnFrame: -1, captureTime: null, lastArrival: null, intervals: [], highestCmd: 0,
         // ids start from the clock in seconds, so a new page's first command is above every earlier page's ids
         // (capture marks pictures with the highest id that took effect, from any page)
         lastCmd: Math.floor(Date.now() / 1000),
         offset: 0, haveOffset: false, pingSeq: 0, pingsOut: {}, burst: [], pingTimer: null,
-        pending: [],                // [{id, kind}] this page's commands not in the picture yet
+        pending: [],                // [{id, kind, btn?}] what this page waits on (see pendingAdd)
         decoding: false, nextFrame: null,
         preview: null,              // {roiKey} while a whole-sensor picture is wanted
         big: false,
@@ -367,7 +566,18 @@
         warnUntil: null, lastKeep: 0,
         stretch: {mode: 'auto', black: null, white: null},
         stretchHeldUntil: 0,        // ms: this page's slider input wins over incoming levels until then
-        stretchSentAt: 0, stretchTimer: null
+        stretchSentAt: 0, stretchTimer: null,
+        motor: motorInfo(root.getAttribute('data-motor-configured') === '1'),
+        lens: null,                 // the last `lens` message
+        graph: {measure: null, points: [], fit: null},  // points [x, star_id, size, born ms (0: old)]
+        drag: null,                 // the step under the pointer while dragging on the graph
+        graphRaf: null,
+        af: {running: false, stage: null, stages: null, columns: null, t0: null, estimate: null, failed: '',
+             done: false},
+        lastEstimate: null,         // the last autofocus estimate_s capture sent
+        checking: false,            // the Check step is current
+        awaitFrame: true,           // "Starting live video" until a picture is drawn
+        idleLoaded: false
     };
 
     function nowS() {
@@ -441,15 +651,19 @@
         ws.onclose = function () {
             if (S.ws === ws) {
                 S.ws = null;
-                // what this page was waiting on may never be answered now (a `moved` that could not be sent, a
-                // preview, a pick's progress); the rejoined page starts clean
+                // what this page was waiting on may never be answered now (a lens move, a preview, a pick's
+                // progress); the rejoined page starts clean. The graph stays (spec: reconnecting keeps it).
                 S.pending = [];
                 S.picking = false;
                 S.tuning = false;
+                S.searching = false;
+                S.awaitFrame = true;
                 closeRegion();
                 renderStarsUi();
                 if (S.session === 'active') {
                     renderNumber();
+                    renderPicWait();
+                    renderLens();
                 }
                 setStartEnabled();
                 reconnectLater();
@@ -515,6 +729,9 @@
         case 'stars': onStars(msg); break;
         case 'stretch': onStretch(msg); break;
         case 'progress': onProgress(msg); break;
+        case 'lens': onLens(msg); break;
+        case 'graph': onGraph(msg); break;
+        case 'fit': onFit(msg); break;
         case 'preview': onPreview(msg); break;
         case 'error': onError(msg); break;
         case 'ended': onEnded(msg); break;
@@ -527,6 +744,9 @@
         S.controls = msg.controls === true;
         if (msg.rig && typeof msg.rig === 'object') {
             S.rig = msg.rig;
+        }
+        if (Object.prototype.hasOwnProperty.call(msg, 'motor')) {
+            S.motor = motorInfo(msg.motor);
         }
         if (msg.session === 'active') {
             if (S.session !== 'active' || S.rejoined) {
@@ -546,6 +766,7 @@
         renderIdleReason();
         renderControls();
         renderWarn();
+        renderLens();
     }
 
     function onError(msg) {
@@ -566,6 +787,7 @@
             S.picking = false;
             renderStarsUi();
         }
+        renderLens();
     }
 
     function onEnded(msg) {
@@ -623,6 +845,10 @@
                 c.getContext('2d').drawImage(bmp, 0, 0);
                 S.drawnFrame = h.frame_no;
                 S.captureTime = h.capture_time;
+                if (S.awaitFrame) {
+                    S.awaitFrame = false;
+                    renderPicWait();
+                }
                 pictureCmd(h.cmd_id);
             }
             if (bmp.close) {
@@ -642,29 +868,55 @@
 
     // The picture on screen carries the highest command that had taken effect when it was exposed.
     function pictureCmd(cmdId) {
-        var before = S.pending.length;
-        S.pending = pendingShown(S.pending, cmdId);
-        if (S.pending.length !== before) {
+        setPending(pendingShown(S.pending, cmdId));
+    }
+
+    // Replace the waiting list, and redraw what shows it when it changed.
+    function setPending(list) {
+        var changed = list.length !== S.pending.length || list.some(function (p, i) { return p !== S.pending[i]; });
+        S.pending = list;
+        if (changed && S.session === 'active') {
             renderNumber();
+            renderLens();
+            renderStarsUi();
         }
     }
 
-    // A command id for msg, and the sign that waits for it. Motor moves are not sent here (the POST moves the lens,
-    // `moved` follows it), so they are only marked when the socket is up to send `moved` afterwards.
-    function command(msg, kind) {
-        var id = nextCmdId(S.lastCmd, S.highestCmd);
-        S.lastCmd = id;
-        msg.cmd_id = id;
-        var connected = kind === 'motor' ? !!S.ws && S.ws.readyState === WebSocket.OPEN : send(msg);
-        if (!connected) {
-            if (kind !== 'motor') {
-                toast(MSG_NOT_CONNECTED);
-            }
+    // Send msg and mark what waits for it: kind (see pendingAdd), btn the button that spins until capture answers.
+    // withId: the command carries a cmd_id (contract section 6). Returns the id (or true without one), null when
+    // the socket is down.
+    function command(msg, kind, btn, withId) {
+        var id = null;
+        if (withId !== false) {
+            id = nextCmdId(S.lastCmd, S.highestCmd);
+            S.lastCmd = id;
+            msg.cmd_id = id;
+        }
+        if (!send(msg)) {
+            toast(MSG_NOT_CONNECTED);
             return null;
         }
-        S.pending = pendingAdd(S.pending, id, kind);
+        S.pending = pendingAdd(S.pending, id, kind, btn);
+        S.pending[S.pending.length - 1].at = Date.now();
         renderNumber();
-        return id;
+        renderLens();
+        renderStarsUi();
+        return id === null ? true : id;
+    }
+
+    // Drop what waits too long: a button that capture never answered, a move whose picture never came.
+    function expirePending() {
+        var now = Date.now();
+        var rested = Math.max(MOTOR_SHOWN_MS, 3000 * expectedInterval() + 1000);
+        setPending(S.pending.filter(function (p) {
+            if (p.restAt) {
+                return now - p.restAt < rested;
+            }
+            if (PICTURE_KINDS[p.kind] && p.kind !== 'motor') {
+                return true;  // a new exposure or region waits for its picture, however slow the camera
+            }
+            return p.answered || now - (p.at || now) < SPIN_TIMEOUT_MS;
+        }));
     }
 
     // ==== status line ============================================================================================
@@ -683,15 +935,15 @@
 
     function renderStatus() {
         var since = S.lastArrival === null ? null : nowS() - S.lastArrival;
-        var pending = S.pending.length > 0;
-        var state = statusState(since, expectedInterval(), pending);
+        var waiting = pendingPicture(S.pending);
+        var state = statusState(since, expectedInterval(), waiting !== null);
         var text;
         if (state === 'stalled') {
             text = MSG_STALLED;
         } else if (since === null) {
             text = MSG_FIRST;
-        } else if (pending) {
-            text = MSG_WAITING[S.pending[S.pending.length - 1].kind];
+        } else if (waiting) {
+            text = MSG_WAITING[waiting.kind];
         } else {
             text = S.mode ? liveText(S.mode.picture, S.mode.exposure, medianInterval()) : '';
         }
@@ -731,20 +983,23 @@
         }
         S.reading = msg;
         traceAdd(msg);
+        graphAdd(msg);
+        motorShown(msg);
         renderNumber();
         drawRings();
+        renderLens();
     }
 
     function onMeasure(msg) {
         var was = S.traceMeasure;
         if (was && msg.measure !== was && (msg.measure === 'stars' || msg.measure === 'contrast')) {
-            var trace = !!$id('fs-trace');  // hand-turned rigs only; motor rigs have no trace in PR 1
+            var graph = S.motor.ok;  // a motor rig has the graph; a hand-turned one the trace
             var stars = msg.measure === 'stars';
-            setText($id('fs-progress'), trace ?
+            setText($id('fs-progress'), graph ?
+                (stars ? 'Stars found. The graph starts again with star size.' :
+                    'No stars found. The graph starts again with the contrast score.') :
                 (stars ? 'Stars found. The trace starts again with star size.' :
-                    'No stars found. The trace starts again with the contrast score.') :
-                (stars ? 'Stars found. The number is now star size.' :
-                    'No stars found. The number is now the contrast score.'));
+                    'No stars found. The trace starts again with the contrast score.'));
         }
         traceReset(msg.measure);
     }
@@ -769,10 +1024,11 @@
             sub = String(r.message);
         }
         var hasValue = value !== '–';
-        var moving = S.pending.length > 0 && hasValue;
+        var waiting = pendingPicture(S.pending);
+        var moving = waiting !== null && hasValue;
         var before = '';
         if (moving) {
-            before = S.pending[S.pending.length - 1].kind === 'motor' ? 'from before your move' : 'from before your change';
+            before = waiting.kind === 'motor' ? 'from before your move' : 'from before your change';
         } else if (hasValue && r.message) {
             before = String(r.message);
         }
@@ -889,13 +1145,22 @@
     }
 
     function onProgress(msg) {
+        if (msg.what === 'autofocus') {
+            onAutofocus(msg);
+            return;
+        }
         setText($id('fs-progress'), typeof msg.message === 'string' ? msg.message : '');
         if (msg.what === 'pick') {
             S.picking = msg.done !== true;
+            S.pending = pendingDropKind(S.pending, 'pick');
         } else if (msg.what === 'tune') {
             S.tuning = msg.done !== true;
+            S.pending = pendingDropKind(S.pending, 'tune');
+        } else if (msg.what === 'exposure_search') {
+            S.searching = msg.done !== true;  // a stills rig's search: the Tune step
         }
         renderStarsUi();
+        renderLens();
     }
 
     // keep -> drop -> pin -> keep (amendment 9: tap to drop, tap again to pin)
@@ -918,13 +1183,18 @@
         show($id('fs-pick'), c && !S.stars.length);
         show($id('fs-stars-chip'), c && S.stars.length > 0);
         show($id('fs-next'), c && S.stars.length > 0);
+        show($id('fs-next-motor'), S.motor.ok);
+        show($id('fs-next-hand'), !S.motor.ok);
         if ($id('fs-pick')) {
-            $id('fs-pick').disabled = S.picking || S.tuning;
+            spin($id('fs-pick'), pendingSpins(S.pending, 'fs-pick'));
+            $id('fs-pick').disabled = S.picking || S.tuning || pendingSpins(S.pending, 'fs-pick');
             $id('fs-repick').disabled = S.picking || S.tuning;
         }
         if ($id('fs-tune')) {
-            $id('fs-tune').disabled = S.picking || S.tuning;
+            spin($id('fs-tune'), pendingSpins(S.pending, 'fs-tune'));
+            $id('fs-tune').disabled = S.picking || S.tuning || pendingSpins(S.pending, 'fs-tune');
         }
+        renderSteps();
         if (!c || !S.stars.length) {
             show($id('fs-stars-pop'), false);
         }
@@ -1223,49 +1493,674 @@
 
     // ==== motor and hand-turned rigs =============================================================================
 
-    // The same POST today's page (focus.html) makes; the web process moves the lens (section 9.7 A).
-    function focuserMove(direction, degrees) {
-        var ccw = $id('FOCUS_CCW');
-        var cw = $id('FOCUS_CW');
-        ccw.disabled = cw.disabled = true;
-        var id = command({}, 'motor');
-        var data = {
-            'DIRECTION': direction,
-            'STEP_DEGREES': degrees
+    // ---- loading signs and button spinners (Gitea issue 5) ------------------------------------------------------
+
+    function renderPicWait() {
+        show($id('fs-pic-wait'), S.session === 'active' && S.awaitFrame);
+    }
+
+    // A button's spinner: a daisyUI loading span before its words, and aria-busy.
+    function spin(el, on) {
+        if (!el) {
+            return;
+        }
+        var sp = el.querySelector('.fs-spin');
+        if (on && !sp) {
+            sp = document.createElement('span');
+            sp.className = 'fs-spin tw:loading tw:loading-spinner tw:loading-xs';
+            sp.setAttribute('aria-hidden', 'true');
+            el.insertBefore(sp, el.firstChild);
+        } else if (!on && sp) {
+            el.removeChild(sp);
+        }
+        if (el.getAttribute('aria-busy') !== String(!!on)) {
+            el.setAttribute('aria-busy', String(!!on));
+        }
+    }
+
+    // A button's words, leaving its spinner alone.
+    function setLabel(el, text) {
+        var span = el.querySelector('.fs-label');
+        if (!span) {
+            span = document.createElement('span');
+            span.className = 'fs-label';
+            el.textContent = '';
+            el.appendChild(span);
+        }
+        setText(span, text);
+    }
+
+    // ==== lens, graph and autofocus ==============================================================================
+
+    var NUDGES = {'fs-coarse-in': [-1, 'coarse'], 'fs-fine-in': [-1, 'fine'], 'fs-fine-out': [1, 'fine'],
+                  'fs-coarse-out': [1, 'coarse']};
+    var MOVE_BTNS = ['fs-coarse-in', 'fs-fine-in', 'fs-fine-out', 'fs-coarse-out', 'fs-graph', 'fs-bestfit',
+                     'fs-back'];
+
+    function lensOk() {
+        return S.motor.ok && S.lens !== null;
+    }
+
+    // A move or an autofocus is running: only Stop is offered (capture refuses a second move while one runs). The
+    // autofocus fit stage has the lens at rest, so autofocus counts on its own.
+    function lensBusy() {
+        return (S.lens !== null && S.lens.moving === true) || S.af.running;
+    }
+
+    // This page sent a move capture has not started yet.
+    function moveWaiting() {
+        return MOVE_BTNS.some(function (b) { return pendingSpins(S.pending, b); });
+    }
+
+    function onLens(msg) {
+        var prev = S.lens;
+        S.lens = msg;
+        var id = typeof msg.cmd_id === 'number' ? msg.cmd_id : null;
+        if (id !== null) {
+            S.highestCmd = Math.max(S.highestCmd, id);
+        }
+        if (msg.error && (!prev || prev.error !== msg.error || prev.cmd_id !== msg.cmd_id)) {
+            toast(String(msg.error));
+        }
+        var list = S.pending;
+        if (id !== null) {
+            list = msg.error && !msg.moving ? pendingDrop(list, id) : pendingAnswered(list, id);
+        }
+        if (!msg.moving) {
+            // the move has ended: its picture is the next one taken at rest here (reading.x), or a frame carrying
+            // its id; expirePending gives up after a while
+            list = list.map(function (p) {
+                if (p.kind === 'motor' && !p.restAt && (p.answered || (id !== null && p.id <= id))) {
+                    return Object.assign({}, p, {answered: true, rest: msg.position, restAt: Date.now()});
+                }
+                return p;
+            });
+            if (!S.af.running) {
+                list = pendingDropKind(list, 'stop');
+            }
+        } else if (S.stars.length && !S.af.running &&
+                   !list.some(function (p) { return p.kind === 'autofocus'; })) {
+            S.checking = true;  // the lens moved after the pick: the Check step
+        }
+        setPending(list);
+        renderLens();
+    }
+
+    // A reading taken at rest where a move ended shows that move.
+    function motorShown(r) {
+        if (typeof r.x !== 'number') {
+            return;
+        }
+        setPending(S.pending.filter(function (p) {
+            return !(p.kind === 'motor' && p.restAt && Math.abs(r.x - p.rest) < 0.5);
+        }));
+    }
+
+    function onGraph(msg) {
+        var pts = Array.isArray(msg.points) ? msg.points : [];
+        S.graph = {
+            measure: msg.measure || null,
+            // everything capture kept is old: purple
+            points: pts.slice(-GRAPH_POINTS_MAX).filter(function (p) {
+                return Array.isArray(p) && known(p[0]) && known(p[2]);
+            }).map(function (p) { return [p[0], p[1], p[2], 0]; }),
+            fit: drawableFit(msg.fit)
         };
-        $.ajax({
-            type: 'POST',
-            url: root.getAttribute('data-motor-url'),
-            contentType: 'application/json',
-            data: JSON.stringify(data),
-            success: function () {
-                ccw.disabled = cw.disabled = false;
-                // pictures exposed from 0.5 s after this reaches capture carry the id (section 9.7 A); a `moved`
-                // that cannot be sent would never show, so its sign goes
-                if (id !== null && !send({kind: 'moved', cmd_id: id})) {
-                    S.pending = pendingDrop(S.pending, id);
-                    renderNumber();
-                }
-            },
-            error: function (resp) {
-                ccw.disabled = cw.disabled = false;
-                if (id !== null) {
-                    S.pending = pendingDrop(S.pending, id);
-                    renderNumber();
-                }
-                var text = MSG_MOVE_FAILED;
-                try {
-                    var errors = JSON.parse(resp.responseText);
-                    if (errors && errors.focuser_error && errors.focuser_error[0]) {
-                        text = String(errors.focuser_error[0]);
-                    }
-                } catch (err) {
-                    // not JSON: the plain message
-                }
-                toast(text);
+        setPending(pendingDropKind(S.pending, 'graph'));
+        renderLens();
+    }
+
+    // `fit`: the fit's fields, or null to clear. Either shape is read: the fields at the top, or under `fit`.
+    function onFit(msg) {
+        var f = Object.prototype.hasOwnProperty.call(msg, 'fit') ? msg.fit : msg;
+        S.graph.fit = drawableFit(f);
+        renderLens();
+    }
+
+    function graphAdd(r) {
+        if (!Array.isArray(r.points) || !r.points.length) {
+            return;
+        }
+        if (S.graph.measure && r.measure && r.measure !== S.graph.measure) {
+            return;  // a reading of the other measure: capture's `graph` starts the graph again
+        }
+        if (!S.graph.measure) {
+            S.graph.measure = r.measure || null;
+        }
+        var born = Date.now();
+        var pts = S.graph.points;
+        r.points.forEach(function (p) {
+            if (Array.isArray(p) && known(p[0]) && known(p[2])) {
+                pts.push([p[0], p[1], p[2], born]);
             }
         });
+        if (pts.length > GRAPH_POINTS_MAX) {
+            pts.splice(0, pts.length - GRAPH_POINTS_MAX);
+        }
+        drawGraph();
     }
+
+    function onAutofocus(msg) {
+        var af = S.af;
+        var list = pendingDropKind(S.pending, 'autofocus');
+        if (known(msg.estimate_s) && (!af.running || !known(S.lastEstimate))) {
+            S.lastEstimate = msg.estimate_s;  // a whole run's time, as the button's "about N s"; not a late one
+        }
+        if (msg.done === true || msg.stage === 'done') {
+            af.running = false;
+            af.failed = typeof msg.message === 'string' ? msg.message : '';
+            af.done = !af.failed;
+            if (af.done) {
+                S.checking = true;
+            }
+            list = pendingDropKind(list, 'stop');
+        } else {
+            var now = nowS();
+            if (!af.running) {
+                af.running = true;
+                af.failed = '';
+                af.t0 = now;
+                af.estimate = known(msg.estimate_s) ? msg.estimate_s : null;
+            } else if (known(msg.estimate_s)) {
+                var left = secondsLeft(af.t0, af.estimate, now);
+                if (left === null || secondsLeft(af.t0, msg.estimate_s, now) < left) {
+                    af.estimate = msg.estimate_s;  // the time left may fall, never jump up
+                }
+            }
+            af.stage = msg.stage || af.stage;
+            af.stages = Array.isArray(msg.stages) ? msg.stages : af.stages;
+            af.columns = known(msg.columns) ? msg.columns : af.columns;
+        }
+        setPending(list);
+        renderLens();
+    }
+
+    function autofocusSeconds() {
+        if (known(S.lastEstimate)) {
+            return S.lastEstimate;
+        }
+        return autofocusEstimate(S.lens, S.mode ? S.mode.exposure : null);
+    }
+
+    // ---- the right column: header, graph, nudges, buttons ---------------------------------------------------------
+
+    function renderLens() {
+        var on = S.session === 'active';
+        var motor = S.motor.ok;
+        show($id('fs-graph-panel'), on && motor);
+        show($id('fs-hand'), on && !motor);
+        var reason = $id('fs-motor-reason');
+        setText(reason, !motor && S.motor.reason ? S.motor.reason : '');
+        show(reason, !motor && !!S.motor.reason);
+        renderSteps();
+        if (!motor || !$id('fs-graph')) {
+            return;
+        }
+        var L = S.lens;
+        var r = S.reading;
+        var contrast = S.graph.measure === 'contrast' || (!S.graph.measure && !!r && r.measure === 'contrast');
+        var head = '';
+        if (r && r.measure === 'stars' && typeof r.size === 'number') {
+            head = 'Star size ' + r.size.toFixed(1) + ' px';
+        } else if (r && r.measure === 'contrast' && typeof r.contrast === 'number') {
+            head = 'Contrast score ' + (r.contrast >= 10 ? Math.round(r.contrast) : r.contrast.toFixed(1));
+        }
+        setText($id('fs-g-size'), head);
+        var lens = '';
+        if (L && known(L.position)) {
+            lens = 'Lens ' + signed(L.position);
+            if (L.moving && known(L.target)) {
+                lens += ' (target ' + signed(L.target) + ')';
+            }
+        }
+        setText($id('fs-g-lens'), lens);
+        setText($id('fs-g-note'), L && L.moving && L.phase === 'slack' ? MSG_SLACK : '');
+        var fit = S.graph.fit;
+        var label = (contrast ? 'Contrast score' : 'Star size') + ' against lens position' +
+            (L && known(L.position) ? ', lens at ' + signed(L.position) + ' steps' : '') +
+            (!contrast && fit && fit.ok ? ', best fit at ' + signed(fit.c) : '') +
+            (S.controls ? '. Click or drag to move the lens.' : '.');
+        if ($id('fs-graph').getAttribute('aria-label') !== label) {
+            $id('fs-graph').setAttribute('aria-label', label);
+        }
+        renderButtons(contrast);
+        drawGraph();
+    }
+
+    function renderButtons(contrast) {
+        var af = $id('fs-af-btn');
+        if (!af) {
+            return;  // a watcher's page: no lens controls
+        }
+        var L = S.lens;
+        var busy = lensBusy();
+        var ready = lensOk() && S.controls;
+        var waitMove = moveWaiting();
+        Object.keys(NUDGES).forEach(function (id) {
+            var b = $id(id);
+            b.disabled = !ready || busy || waitMove;
+            spin(b, pendingSpins(S.pending, id));
+        });
+        var stopping = pendingSpins(S.pending, 'fs-af-btn');
+        af.classList.toggle('tw:btn-error', busy);
+        af.classList.toggle('tw:btn-primary', !busy);
+        if (busy) {
+            setLabel(af, 'Stop');
+            af.disabled = !ready;
+        } else if (contrast) {
+            setLabel(af, MSG_NEEDS_STARS);
+            af.disabled = true;
+        } else if (!S.stars.length) {
+            setLabel(af, MSG_PICK_FIRST);
+            af.disabled = true;
+        } else {
+            setLabel(af, autofocusLabel(autofocusSeconds()));
+            af.disabled = !ready || S.picking || S.tuning || stopping || waitMove;
+        }
+        spin(af, stopping);
+        var fit = S.graph.fit;
+        var best = $id('fs-bestfit');
+        best.disabled = !ready || busy || waitMove || contrast || !(fit && fit.ok);
+        spin(best, pendingSpins(S.pending, 'fs-bestfit'));
+        var back = $id('fs-back');
+        back.disabled = !ready || busy || waitMove || !L || L.previous === null || L.previous === undefined;
+        spin(back, pendingSpins(S.pending, 'fs-back'));
+        var clear = $id('fs-clear');
+        var clearing = pendingSpins(S.pending, 'fs-clear');
+        clear.disabled = !S.controls || S.af.running || clearing;
+        spin(clear, clearing);
+    }
+
+    function lensCommand(msg, btn) {
+        if (!lensOk() || lensBusy() || moveWaiting()) {
+            return;
+        }
+        command(msg, 'motor', btn);
+    }
+
+    function nudge(btn) {
+        var L = S.lens;
+        var n = NUDGES[btn];
+        if (!L || !known(L[n[1]])) {
+            return;
+        }
+        lensCommand({kind: 'nudge', steps: n[0] * Math.max(1, Math.round(L[n[1]]))}, btn);
+    }
+
+    function onAutofocusButton() {
+        if (lensBusy()) {
+            command({kind: 'stop'}, 'stop', 'fs-af-btn', false);
+            return;
+        }
+        if (!lensOk() || !S.stars.length) {
+            return;
+        }
+        S.af.failed = '';
+        command({kind: 'autofocus'}, 'autofocus', 'fs-af-btn');
+    }
+
+    function bindLens() {
+        Object.keys(NUDGES).forEach(function (id) {
+            on(id, 'click', function () { nudge(id); });
+        });
+        on('fs-af-btn', 'click', onAutofocusButton);
+        on('fs-bestfit', 'click', function () {
+            var f = S.graph.fit;
+            if (f && f.ok) {
+                lensCommand({kind: 'move_to', target: Math.round(f.c)}, 'fs-bestfit');
+            }
+        });
+        on('fs-back', 'click', function () {
+            if (S.lens && S.lens.previous !== null && S.lens.previous !== undefined) {
+                lensCommand({kind: 'back'}, 'fs-back');
+            }
+        });
+        on('fs-clear', 'click', function () { command({kind: 'clear_graph'}, 'graph', 'fs-clear', false); });
+        bindGraph();
+    }
+
+    // ---- the graph (amendment 11) ---------------------------------------------------------------------------------
+
+    var G = {x0: 0, x1: 1, yt: 0, yb: 1, lo: -512, hi: 512, top: 4};  // the last drawn geometry, CSS px
+
+    function graphLimit() {
+        return S.lens && known(S.lens.limit) && S.lens.limit > 0 ? S.lens.limit : 512;
+    }
+
+    function stepAt(clientX) {
+        var rect = $id('fs-graph').getBoundingClientRect();
+        var x = G.lo + (clientX - rect.left - G.x0) / (G.x1 - G.x0) * (G.hi - G.lo);
+        return Math.min(G.hi, Math.max(G.lo, x));
+    }
+
+    function canDrag() {
+        return S.controls && lensOk() && !lensBusy() && !moveWaiting();
+    }
+
+    // Click or drag: the lens moves when you let go (spec 6.7), never during the drag.
+    function bindGraph() {
+        var c = $id('fs-graph');
+        if (!c) {
+            return;
+        }
+        c.addEventListener('pointerdown', function (e) {
+            if (!canDrag() || (e.button !== undefined && e.button !== 0)) {
+                return;
+            }
+            S.drag = stepAt(e.clientX);
+            try { c.setPointerCapture(e.pointerId); } catch (err) { /* not every browser */ }
+            e.preventDefault();
+            drawGraph();
+        });
+        c.addEventListener('pointermove', function (e) {
+            if (S.drag !== null) {
+                S.drag = stepAt(e.clientX);
+                drawGraph();
+            }
+        });
+        c.addEventListener('pointerup', function (e) {
+            if (S.drag === null) {
+                return;
+            }
+            S.drag = null;
+            var L = S.lens;
+            var pxPerStep = (G.x1 - G.x0) / (G.hi - G.lo);
+            var reach = Array.isArray(L.reachable) ? L.reachable : [G.lo, G.hi];
+            var t = graphTarget(stepAt(e.clientX), reach, S.graph.fit, pxPerStep, SNAP_PX);
+            if (canDrag() && t !== Math.round(L.position)) {
+                lensCommand({kind: 'move_to', target: t}, 'fs-graph');
+            }
+            drawGraph();
+        });
+        c.addEventListener('pointercancel', function () {
+            S.drag = null;
+            drawGraph();
+        });
+    }
+
+    function cssColor(name, fallback) {
+        var v = getComputedStyle(root).getPropertyValue(name);
+        return v && v.trim() ? v.trim() : fallback;
+    }
+
+    // Draw on the next animation frame; paintGraph asks again while a point is still fading.
+    function drawGraph() {
+        if (S.graphRaf === null) {
+            S.graphRaf = requestAnimationFrame(function () {
+                S.graphRaf = null;
+                paintGraph();
+            });
+        }
+    }
+
+    function paintGraph() {
+        var c = $id('fs-graph');
+        if (!c || !c.clientWidth || S.session !== 'active' || !S.motor.ok) {
+            return;
+        }
+        var dpr = window.devicePixelRatio || 1;
+        var W = c.clientWidth;
+        var H = c.clientHeight;
+        if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) {
+            c.width = Math.round(W * dpr);
+            c.height = Math.round(H * dpr);
+        }
+        var ctx = c.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, W, H);
+        var ink = cssColor('--color-base-content', '#9ca3af');
+        var L = S.lens;
+        var g = S.graph;
+        var contrast = g.measure === 'contrast';
+        var fit = contrast ? null : g.fit;  // a contrast graph has no curve and no band (spec 6.5)
+        var limit = graphLimit();
+        G.lo = -limit;
+        G.hi = limit;
+        G.x0 = 34;
+        G.x1 = W - 8;
+        G.yt = 16;
+        G.yb = H - 20;
+        G.top = graphTop(g.points.map(function (p) { return p[2]; }), fit, contrast ? 1 : 4);
+        var xOf = function (x) { return G.x0 + (x - G.lo) / (G.hi - G.lo) * (G.x1 - G.x0); };
+        var yOf = function (v) { return G.yb - Math.min(1.02, v / G.top) * (G.yb - G.yt); };
+        var clampX = function (px) { return Math.min(G.x1, Math.max(G.x0, px)); };
+
+        // frame, the inward end the lens cannot reach (the slack take-up), axes
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = ink;
+        ctx.globalAlpha = 0.25;
+        ctx.strokeRect(G.x0 + 0.5, G.yt + 0.5, G.x1 - G.x0 - 1, G.yb - G.yt - 1);
+        if (L && Array.isArray(L.reachable) && L.reachable[0] > G.lo) {
+            ctx.fillStyle = ink;
+            ctx.globalAlpha = 0.08;
+            ctx.fillRect(G.x0, G.yt, xOf(L.reachable[0]) - G.x0, G.yb - G.yt);
+        }
+        ctx.globalAlpha = 0.65;
+        ctx.fillStyle = ink;
+        ctx.font = '10px system-ui, sans-serif';
+        ctx.textAlign = 'right';
+        var step = niceStep(G.top / 3);
+        for (var t = 0; t <= G.top + 1e-9; t += step) {
+            ctx.fillText(contrast ? String(Math.round(t)) : String(Number(t.toFixed(2))), G.x0 - 4, yOf(t) + 3);
+        }
+        ctx.textAlign = 'left';
+        ctx.fillText(contrast ? 'contrast · higher is sharper' : 'star size (px)', G.x0 + 4, G.yt - 4);
+        ctx.textAlign = 'center';
+        [G.lo, 0, G.hi].forEach(function (x) {
+            ctx.textAlign = x === G.lo ? 'left' : x === G.hi ? 'right' : 'center';
+            ctx.fillText(signed(x), xOf(x), G.yb + 13);
+        });
+        ctx.textAlign = 'right';
+        ctx.fillText('steps', G.x1 - 34, G.yb + 13);
+
+        // the sharp zone and the curve, plateau included
+        if (fit) {
+            if (fit.ok && Array.isArray(fit.band) && fit.band.length === 2) {
+                ctx.globalAlpha = 0.16;
+                ctx.fillStyle = '#4ade80';
+                var b0 = clampX(xOf(fit.band[0]));
+                var b1 = clampX(xOf(fit.band[1]));
+                ctx.fillRect(b0, G.yt, Math.max(2, b1 - b0), G.yb - G.yt);
+            }
+            ctx.globalAlpha = fit.ok ? 0.95 : 0.5;
+            ctx.strokeStyle = '#60a5fa';
+            ctx.lineWidth = 2;
+            ctx.setLineDash(fit.ok ? [] : [5, 4]);
+            ctx.beginPath();
+            for (var i = 0; i <= 240; i++) {
+                var x = G.lo + (G.hi - G.lo) * i / 240;
+                if (i) {
+                    ctx.lineTo(xOf(x), yOf(fitModel(fit, x)));
+                } else {
+                    ctx.moveTo(xOf(x), yOf(fitModel(fit, x)));
+                }
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        // points: the settled ones in one batch, the fading ones one by one, newest on top
+        var now = Date.now();
+        var fresh = [];
+        ctx.globalAlpha = 0.7;
+        ctx.fillStyle = fadeColor(FADE_S);
+        ctx.beginPath();
+        g.points.forEach(function (p) {
+            if ((now - p[3]) / 1000 < FADE_S) {
+                fresh.push(p);
+            } else {
+                ctx.rect(xOf(p[0]) - 1.5, yOf(p[2]) - 1.5, 3, 3);
+            }
+        });
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        fresh.forEach(function (p) {
+            ctx.fillStyle = fadeColor((now - p[3]) / 1000);
+            ctx.fillRect(xOf(p[0]) - 2, yOf(p[2]) - 2, 4, 4);
+        });
+
+        // best fit
+        if (fit && fit.ok) {
+            var bx = clampX(xOf(fit.c));
+            var right = bx > (G.x0 + G.x1) / 2;
+            ctx.strokeStyle = '#4ade80';
+            ctx.globalAlpha = 0.8;
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(Math.round(bx) + 0.5, G.yt);
+            ctx.lineTo(Math.round(bx) + 0.5, G.yb);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = ink;
+            ctx.textAlign = right ? 'right' : 'left';
+            ctx.fillText(right ? 'best fit ' + signed(fit.c) + ' →' : '← best fit ' + signed(fit.c),
+                         bx + (right ? -4 : 4), G.yb - 6);
+        }
+
+        // the focus line at the lens; while moving, a second line at the target; while dragging, where you let go
+        if (L && known(L.position)) {
+            var moving = L.moving && known(L.target) && Math.round(L.target) !== Math.round(L.position);
+            var outward = moving && L.target > L.position;  // the two labels go on their own sides, apart
+            vline(ctx, clampX(xOf(L.position)), '#4ade80', 2, [], 'lens', moving ? !outward : null);
+            if (moving) {
+                vline(ctx, clampX(xOf(L.target)), '#fbbf24', 1.5, [5, 3], 'target', outward);
+            }
+        }
+        if (S.drag !== null) {
+            vline(ctx, clampX(xOf(S.drag)), '#fbbf24', 2, [], 'let go to move');
+        }
+        c.style.cursor = canDrag() ? 'crosshair' : 'default';
+        if (fresh.length) {
+            drawGraph();
+        }
+    }
+
+    // A vertical line with its label to the right of it (rightSide true), to the left (false), or wherever it fits
+    // (null). A label that would run off the plot goes to the other side.
+    function vline(ctx, x, color, width, dash, label, rightSide) {
+        var w = ctx.measureText(label).width + 6;
+        var toRight = rightSide === true || ((rightSide === null || rightSide === undefined) && x <= G.x1 - 70);
+        if (toRight && x + w > G.x1) {
+            toRight = false;
+        } else if (!toRight && x - w < G.x0) {
+            toRight = true;
+        }
+        var right = !toRight;
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.setLineDash(dash);
+        ctx.beginPath();
+        ctx.moveTo(Math.round(x) + 0.5, G.yt);
+        ctx.lineTo(Math.round(x) + 0.5, G.yb);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = color;
+        ctx.textAlign = right ? 'right' : 'left';
+        ctx.fillText(label, x + (right ? -4 : 4), G.yt + 11);
+    }
+
+    function niceStep(raw) {
+        if (!(raw > 0)) {
+            return 1;
+        }
+        var mag = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10));
+        var n = raw / mag;
+        return (n > 5 ? 10 : n > 2 ? 5 : n > 1 ? 2 : 1) * mag;
+    }
+
+    // ---- the session's steps, and autofocus's own (Gitea issue 4) -------------------------------------------------
+
+    var STEP_MARK = {done: '✓', current: '●', todo: '○', skipped: '○'};
+
+    function renderSteps() {
+        var ol = $id('fs-steps');
+        if (!ol) {
+            return;
+        }
+        var steps = sessionSteps({
+            motor: S.motor.ok, stars: S.stars.length > 0, tuning: S.tuning || S.searching, picking: S.picking,
+            afRunning: S.af.running, afDone: S.af.done, checking: S.checking
+        });
+        var key = JSON.stringify(steps);
+        if (ol.getAttribute('data-key') !== key) {
+            ol.setAttribute('data-key', key);
+            while (ol.firstChild) {
+                ol.removeChild(ol.firstChild);
+            }
+            steps.forEach(function (st) {
+                var li = document.createElement('li');
+                li.className = 'fs-step fs-step-' + st.state;
+                if (st.state === 'current') {
+                    li.setAttribute('aria-current', 'step');
+                }
+                var mark = document.createElement('span');
+                mark.className = 'fs-step-mark';
+                mark.setAttribute('aria-hidden', 'true');
+                mark.textContent = STEP_MARK[st.state];
+                li.appendChild(mark);
+                li.appendChild(document.createTextNode(' ' + st.label));
+                if (st.state === 'done') {
+                    var sr = document.createElement('span');
+                    sr.className = 'fs-sr';
+                    sr.textContent = ' (done)';
+                    li.appendChild(sr);
+                }
+                ol.appendChild(li);
+            });
+        }
+        var af = S.af;
+        show($id('fs-af'), af.running);
+        setText($id('fs-af-msg'), af.running ? '' : af.failed);
+        show($id('fs-af-msg'), !af.running && !!af.failed);
+        if (!af.running) {
+            return;
+        }
+        var stages = Array.isArray(af.stages) && af.stages.length ? af.stages : STAGES;
+        var at = stages.indexOf(af.stage);
+        setText($id('fs-af-title'), at < 0 ? 'Autofocus' :
+            'Autofocus  ' + (at + 1) + ' of ' + stages.length + ': ' + stageWords(af.stage));
+        var rows = autofocusRows(stages, af.stage, af.columns);
+        var list = $id('fs-af-stages');
+        var rkey = JSON.stringify(rows);
+        if (list.getAttribute('data-key') !== rkey) {
+            list.setAttribute('data-key', rkey);
+            while (list.firstChild) {
+                list.removeChild(list.firstChild);
+            }
+            rows.forEach(function (row) {
+                var li = document.createElement('li');
+                li.className = 'fs-step-' + row.state;
+                if (row.state === 'current') {
+                    li.setAttribute('aria-current', 'step');
+                }
+                li.textContent = STEP_MARK[row.state] + ' ' + row.words;
+                list.appendChild(li);
+            });
+        }
+        renderAutofocusTime();
+    }
+
+    // The bar and "about N s left", counting down from the estimate between messages.
+    function renderAutofocusTime() {
+        var af = S.af;
+        var bar = $id('fs-af-bar');
+        if (!af.running || !bar) {
+            return;
+        }
+        var now = nowS();
+        var left = secondsLeft(af.t0, af.estimate, now);
+        if (left === null) {
+            bar.removeAttribute('value');  // indeterminate
+            setText($id('fs-af-left'), '');
+            return;
+        }
+        bar.value = af.estimate > 0 ? Math.round(Math.min(1, (now - af.t0) / af.estimate) * 100) : 100;
+        setText($id('fs-af-left'), left >= 1 ? 'about ' + Math.ceil(left) + ' s left' : 'almost done');
+    }
+
+    // ---- the hand-turned rig's trace ----------------------------------------------------------------------------
 
     function traceReset(measure) {
         S.trace = [];
@@ -1376,6 +2271,15 @@
     // ==== live and idle views ====================================================================================
 
     function enterLive() {
+        if (S.session !== 'active') {
+            // a new session: the lens count starts again. A rejoin keeps the graph; capture's `graph` and `lens`
+            // replace it on joining.
+            S.lens = null;
+            S.af = {running: false, stage: null, stages: null, columns: null, t0: null, estimate: null, failed: '',
+                    done: false};
+            S.checking = false;
+        }
+        S.awaitFrame = true;
         S.session = 'active';
         S.drawnFrame = -1;
         S.captureTime = null;
@@ -1386,6 +2290,7 @@
         S.stars = [];
         S.picking = false;
         S.tuning = false;
+        S.searching = false;
         S.lastKeep = 0;
         traceReset(null);
         setText($id('fs-progress'), '');
@@ -1395,6 +2300,8 @@
         renderNumber();
         renderStarsUi();
         drawRings();
+        renderPicWait();
+        renderLens();
     }
 
     function leaveLive() {
@@ -1407,6 +2314,11 @@
         show($id('fs-stretch-pop'), false);
         show($id('fs-live'), false);
         show($id('fs-idle'), true);
+        S.graph = {measure: null, points: [], fit: null};
+        S.lens = null;
+        S.drag = null;
+        S.idleLoaded = false;
+        show($id('fs-idle-wait'), true);
         loadNextImage();
     }
 
@@ -1460,6 +2372,8 @@
                         c.width = this.width;
                         c.height = this.height;
                         c.getContext('2d').drawImage(this, 0, 0);
+                        S.idleLoaded = true;
+                        show($id('fs-idle-wait'), false);
                     };
                     img.src = 'data:image/jpeg;base64,' + rdata['image_b64'];
                 }
@@ -1484,7 +2398,7 @@
         });
         on('fs-done', 'click', function () { send({kind: 'done'}); });
         on('fs-keep-going', 'click', function () { keepGoing(true); });
-        on('fs-pick', 'click', function () { send({kind: 'pick_stars'}); });
+        on('fs-pick', 'click', function () { command({kind: 'pick_stars'}, 'pick', 'fs-pick', false); });
         on('fs-repick', 'click', function () { send({kind: 'pick_stars'}); show($id('fs-stars-pop'), false); });
         on('fs-stars-chip', 'click', function () {
             var pop = $id('fs-stars-pop');
@@ -1519,7 +2433,7 @@
             on('fs-stretch-' + m, 'click', function () { chooseStretch(m); });
         });
         on('fs-relevel', 'click', function () { send({kind: 'set_stretch', mode: 'auto', relevel: true}); });
-        on('fs-tune', 'click', function () { send({kind: 'tune'}); });
+        on('fs-tune', 'click', function () { command({kind: 'tune'}, 'tune', 'fs-tune', false); });
         on('fs-black', 'input', function () { onLevelInput('black'); });
         on('fs-white', 'input', function () { onLevelInput('white'); });
         on('fs-region-btn', 'click', openRegion);
@@ -1529,19 +2443,20 @@
         }
         on('fs-pic', 'click', onPictureTap);
         on('fs-shrink', 'click', function (e) { e.stopPropagation(); setBig(false); });
-        on('FOCUS_CCW', 'click', function () { focuserMove('ccw', $('#STEP_DEGREES').val()); });
-        on('FOCUS_CW', 'click', function () { focuserMove('cw', $('#STEP_DEGREES').val()); });
+        bindLens();
         ['REFRESH_SELECT', 'ZOOM_SELECT'].forEach(function (id) { on(id, 'change', loadNextImage); });
 
         // any click or key press on an admin's page counts as touching it, at most once every 30 s
         document.addEventListener('click', function () { keepGoing(false); }, true);
         document.addEventListener('keydown', function () { keepGoing(false); }, true);
 
-        window.addEventListener('resize', function () { drawRings(); drawTrace(); });
+        window.addEventListener('resize', function () { drawRings(); drawTrace(); drawGraph(); });
         setInterval(function () {
             if (S.session === 'active') {
+                expirePending();
                 renderStatus();
                 renderWarn();
+                renderAutofocusTime();
             }
         }, 100);
 
