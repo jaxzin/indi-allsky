@@ -171,6 +171,12 @@
             <button type="button" id="fs-pick" class="tw:btn tw:btn-primary tw:btn-block">Pick stars</button>
             {% endif %}
             <div id="fs-progress" class="fs-sub" role="status"></div>
+            {% if can_start %}
+            <div id="fs-next" class="fs-sub fs-muted" hidden>
+                {% if motor_configured %}Focus by hand with Inward/Outward.{% else %}Turn the focus by hand and watch the size fall.{% endif %}
+                Autofocus comes in a later update.
+            </div>
+            {% endif %}
 
             {% if motor_configured %}
             <div id="fs-motor" class="fs-panel">
@@ -190,7 +196,7 @@
             {% endif %}
 
             {% if can_start %}
-            <div class="fs-row"><button type="button" id="fs-done" class="tw:btn tw:btn-sm tw:btn-outline">Done</button></div>
+            <div class="fs-row"><button type="button" id="fs-done" class="tw:btn tw:btn-sm tw:btn-outline">End session</button></div>
             {% endif %}
         </div>
     </section>

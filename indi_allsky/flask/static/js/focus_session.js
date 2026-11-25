@@ -20,7 +20,7 @@
     var RING_PICK_PX = 12;         // a tap picks the nearest ring within this many screen px
 
     var ENDED_TEXT = {
-        'done': 'The focus session ended: Done was pressed.',
+        'done': 'The focus session ended: End session was pressed.',
         'no_page': 'The focus session ended: no focus page was open for 2 minutes.',
         'idle': 'The focus session ended: nobody touched the page for 15 minutes.',
         'failed': 'The focus session ended because something failed. The indi-allsky log says what.',
@@ -869,6 +869,7 @@
         var c = S.controls && S.session === 'active';
         show($id('fs-pick'), c && !S.stars.length);
         show($id('fs-stars-chip'), c && S.stars.length > 0);
+        show($id('fs-next'), c && S.stars.length > 0);
         if ($id('fs-pick')) {
             $id('fs-pick').disabled = S.picking;
             $id('fs-repick').disabled = S.picking;

@@ -170,6 +170,8 @@ def test_new_page_has_the_live_view_and_its_script(page):
     assert 'id="fs-trace"' not in html  # the trace is for hand-turned rigs
     assert 'Start focusing' in html
     assert 'Normal pictures pause while you focus.' in html
+    assert '>End session</button>' in html
+    assert 'Focus by hand with Inward/Outward.' in html and 'Autofocus comes in a later update.' in html
 
 
 def test_new_page_without_motor_has_the_trace(page):
@@ -179,6 +181,7 @@ def test_new_page_without_motor_has_the_trace(page):
 
     assert 'id="fs-trace"' in html
     assert 'id="FOCUS_CCW"' not in html
+    assert 'Turn the focus by hand and watch the size fall.' in html
 
 
 def test_watchers_get_no_controls(page):
@@ -190,7 +193,7 @@ def test_watchers_get_no_controls(page):
 
         assert status == 200
         assert 'No focus session is running. An admin can start one.' in html
-        for element in ('focus-start', 'fs-done', 'fs-pick', 'fs-keep-going', 'fs-apply', 'fs-region',
+        for element in ('focus-start', 'fs-done', 'fs-next', 'fs-pick', 'fs-keep-going', 'fs-apply', 'fs-region',
                         'fs-exp-btn', 'fs-region-btn', 'fs-snr', 'fs-stars-chip', 'FOCUS_CCW', 'FOCUS_CW',
                         'STEP_DEGREES'):
             assert 'id="{0:s}"'.format(element) not in html, element
