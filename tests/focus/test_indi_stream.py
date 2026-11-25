@@ -177,8 +177,8 @@ def test_indi_stream_fps_always_capped():
     assert fps_set(client.taken()) == [30.0]
     src.set_camera(0.0001, 0)
     assert fps_set(client.taken()) == [30.0]
-    src.set_camera(2.0, 0)  # long exposures never ask for more than one picture per exposure
-    assert fps_set(client.taken()) == [0.5]
+    src.set_camera(2.0, 0)  # 0.5 fps is under the driver's minimum (1): ZWO refuses it and the session ended
+    assert fps_set(client.taken()) == [1.0]
     src.set_camera(0.05, 0)
     assert fps_set(client.taken()) == [20.0]
     src.stop()

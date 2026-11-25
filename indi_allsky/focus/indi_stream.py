@@ -76,6 +76,12 @@ def _element_max(e) -> Optional[float]:
     return None if value is None else float(value)
 
 
+def _element_min(e) -> Optional[float]:
+    getter = getattr(e, 'getMin', None)
+    value = getter() if callable(getter) else getattr(e, 'min', None)
+    return None if value is None else float(value)
+
+
 def _device(client):
     return getattr(client, 'ccd_device', None)
 
@@ -280,6 +286,7 @@ class IndiStreamSource(object):
         self._whole_waiting = False
         self._whole = None
         self._fps_max = None
+        self._fps_min = None
         self._present = {}                # optional property -> whether the driver has it
         self._gain_prop = _UNPROBED       # (property, element) the gain goes to, or None: see GAIN_PROPERTIES
         self._size_warned = False         # a blob of the wrong size is reported once per session
@@ -468,7 +475,9 @@ class IndiStreamSource(object):
             self._full_scale = None  # decided again on the first frame of this stream
 
     def _fps(self, exposure) -> float:
-        """One picture per exposure, never more than the driver allows."""
+        """One picture per exposure, inside the range the driver accepts. The value is a ceiling on preview frames,
+        so a floor above 1/exposure is harmless: the exposure still sets the real rate. ZWO's floor is 1 fps, and it
+        refuses less (an exposure over 1 s ended the session)."""
         fps = 1.0 / exposure
         if self._fps_max is None:
             try:
@@ -476,10 +485,13 @@ class IndiStreamSource(object):
                 for e in ctl:
                     if e.getName() == 'LIMITS_PREVIEW_FPS':
                         self._fps_max = _element_max(e)
+                        self._fps_min = _element_min(e)
             except Exception:
                 logger.warning('Focus: the driver gave no preview frame rate limit')
         if self._fps_max is not None and self._fps_max > 0:
             fps = min(fps, self._fps_max)
+        if self._fps_min is not None and self._fps_min > 0:
+            fps = max(fps, self._fps_min)
         return fps
 
     def _sensor_size(self):
