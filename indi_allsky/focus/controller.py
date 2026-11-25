@@ -469,8 +469,10 @@ class FocusController(object):
         return search.first()
 
     def _search_progress(self, step):
-        self.link.broadcast_json({'kind': 'progress', 'what': self._search.kind, 'message': step.message,
-                                  'done': step.done})
+        msg = {'kind': 'progress', 'what': self._search.kind, 'message': step.message, 'done': step.done}
+        if step.step is not None and step.of:
+            msg['step'], msg['of'] = step.step, step.of  # the page's step bar
+        self.link.broadcast_json(msg)
 
     def _step_gain(self, step) -> float:
         return self.gain if step.gain is None or not self._gain_settable else float(step.gain)

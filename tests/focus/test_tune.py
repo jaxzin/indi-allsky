@@ -40,6 +40,24 @@ def test_ladder_gains_span_or_keep():
     assert ladder_gains(100, 100, 100) == [None]  # a fixed gain
 
 
+def test_each_step_says_which_point_of_how_many():
+    tune = Tune([0.1, 0.2, 0.4], [None])
+    first = tune.first()
+    assert (first.step, first.of) == (1, 3)
+    second = tune.step(5, 'dark')
+    assert (second.step, second.of) == (2, 3)
+    tune.step(5, 'dark')
+    final = tune.step(5, 'dark')
+    assert final.done and final.step is None  # the end carries no point number
+
+
+def test_a_skipped_point_moves_the_step_on():
+    # 0.1 s over-exposed: every longer point is dead, so the tune ends at once
+    tune = Tune([0.1, 0.2, 0.4], [None])
+    tune.first()
+    assert tune.step(0, 'over').done
+
+
 def test_knee_is_the_shortest_that_gets_most_of_the_stars():
     counts = {0.05: 2, 0.1: 9, 0.2: 18, 0.4: 20, 0.8: 21, 1.6: 22}
     step, taken = run(Tune(list(LADDER_S), [None]), lambda e, g: (counts[e], 'dark'))

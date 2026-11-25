@@ -227,7 +227,7 @@ def test_new_page_has_the_live_view_and_its_script(page):
                     'fs-pick', 'fs-stars-pop', 'fs-snr', 'fs-exp', 'fs-gain', 'fs-apply', 'fs-region-btn',
                     'fs-region', 'fs-warn', 'fs-keep-going', 'fs-save', 'fs-cancel', 'fs-af-save', 'focus-start',
                     'fs-toast', 'fs-ended',
-                    'fs-tune', 'fs-pic-wait', 'fs-idle-wait', 'fs-stages', 'fs-steps', 'fs-af', 'fs-af-title',
+                    'fs-tune', 'fs-pic-wait', 'fs-step-bar', 'fs-idle-wait', 'fs-stages', 'fs-steps', 'fs-af', 'fs-af-title',
                     'fs-af-bar', 'fs-af-left', 'fs-af-stages', 'fs-af-msg', 'fs-graph-panel', 'fs-g-size', 'fs-g-lens',
                     'fs-graph', 'fs-g-note', 'fs-coarse-in', 'fs-fine-in', 'fs-fine-out', 'fs-coarse-out', 'fs-af-btn',
                     'fs-bestfit', 'fs-back', 'fs-clear', 'fs-motor-reason', 'fs-hand', 'fs-trace', 'fs-next-motor',

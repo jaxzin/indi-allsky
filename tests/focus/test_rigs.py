@@ -27,7 +27,7 @@ def test_every_camera_interface_has_a_row():
 
 
 def test_rows_match_spec_6_9():
-    assert decide('indi', 'ZWO CCD ASI676MC', True, True) == RigDecision('new', 'video', 'Live video · 10 pictures a second')
+    assert decide('indi', 'ZWO CCD ASI676MC', True, True) == RigDecision('new', 'video', 'Live video · 10 fps')
     assert decide('indi', 'ZWO CCD ASI120MM', True, True) == RigDecision('new', 'stills', 'this camera model is not on the starlight list yet')
     assert decide('indi', 'ZWO CCD ASI676MC', False, True) == RigDecision('new', 'stills', "this camera's driver does not offer video")
     assert decide('libcamera_imx462', '', None, True) == RigDecision('new', 'stills', 'video for Pi cameras is not built yet')

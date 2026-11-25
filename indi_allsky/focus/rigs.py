@@ -81,7 +81,7 @@ def decide(camera_interface, device_name, driver_has_video, link_ok):
             return RigDecision('new', None, '')
         if not driver_has_video:
             return RigDecision('new', 'stills', "this camera's driver does not offer video")
-        return RigDecision('new', 'video', 'Live video · 10 pictures a second')
+        return RigDecision('new', 'video', 'Live video · 10 fps')
 
     if kind == 'libcamera':
         if video_allowed(LIBCAMERA_SENSOR[camera_interface]):

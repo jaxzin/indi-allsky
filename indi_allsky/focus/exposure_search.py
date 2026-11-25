@@ -28,6 +28,8 @@ class SearchStep:
     message: str
     gain: float | None = None  # the gain to use with it; None: keep the gain (this search never changes it)
     found: bool = False  # on done: the search settled where there are stars to pick
+    step: int | None = None  # the tune's point being taken (1-based), for the page's step bar; None: no count
+    of: int | None = None  # how many points the tune has
 
 
 def brightness(gray: np.ndarray, full_scale: float) -> str:

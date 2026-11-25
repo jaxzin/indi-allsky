@@ -170,6 +170,10 @@
         <nav id="fs-stages" class="fs-stages fs-panel" aria-label="Focus session steps">
             <ol id="fs-steps" class="fs-steps"></ol>
             <p id="fs-step-help" class="fs-step-help fs-sub" aria-live="polite"></p>
+            <div id="fs-step-prog" class="fs-af" role="status" hidden>
+                <progress id="fs-step-bar" class="tw:progress tw:w-full" max="100" aria-label="Step progress"></progress>
+                <div id="fs-step-msg" class="fs-sub"></div>
+            </div>
             <div id="fs-af" class="fs-af" role="status" hidden>
                 <div class="fs-af-head"><span id="fs-af-title" class="fs-af-title">Autofocus</span><span id="fs-af-left" class="fs-af-left fs-muted"></span></div>
                 <progress id="fs-af-bar" class="tw:progress tw:w-full" max="100" aria-label="Autofocus progress"></progress>

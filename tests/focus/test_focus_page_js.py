@@ -96,7 +96,7 @@ def test_words():
     got = run('console.log(JSON.stringify([h.fmtAge(0.214), h.fmtAge(3.42), h.fmtAge(12.6), h.liveText("video", 0.1),'
               ' h.liveText("stills", 2), h.fmtExposure(0.075), h.fmtGain(300)]));')
 
-    assert got == ['0.21 s old', '3.4 s old', '13 s old', 'Live video · 10 pictures a second',
+    assert got == ['0.21 s old', '3.4 s old', '13 s old', 'Live video · 10 fps',
                    'Still pictures · 2 s each', '75 ms', '300']
 
 
@@ -104,7 +104,7 @@ def test_live_rate_is_what_arrives_not_one_over_exposure():
     got = run('console.log(JSON.stringify([h.liveText("video", 0.001, 0.1), h.liveText("video", 0.5, 0.1),'
               ' h.liveText("video", null, null), h.liveText("stills", null, null)]));')
 
-    assert got == ['Live video · 10 pictures a second', 'Live video · 2 pictures a second', 'Live video',
+    assert got == ['Live video · 10 fps', 'Live video · 2 fps', 'Live video',
                    'Still pictures']
 
 
@@ -356,6 +356,16 @@ def test_cancel_reasons_say_where_the_lens_is():
     assert 'back where it was at Start' in got[0]
     assert 'could not get back' in got[1]
     assert got[2] == 'The focus session ended: the focus was saved.'
+
+
+def test_step_bar_fills_with_the_tune_and_the_pick():
+    got = run('const f = h.stepBar; console.log(JSON.stringify(['
+              ' f({what: "tune", step: 1, of: 4, done: false}), f({what: "tune", step: 3, of: 4, done: false}),'
+              ' f({what: "pick", frame: 2, of: 5, done: false}), f({what: "tune", done: true}),'
+              ' f({what: "tune", message: "x", done: false}), f({what: "autofocus", step: 1, of: 2}),'
+              ' f({what: "pick", frame: 9, of: 5, done: false})]));')
+    # the tune's point N is being measured: N - 1 of them are done; a pick frame arrives once it is taken
+    assert got == [0, 50, 40, None, None, None, 100]
 
 
 def test_start_button_is_busy_until_capture_answers():

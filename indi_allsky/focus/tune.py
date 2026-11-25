@@ -111,7 +111,7 @@ class Tune(object):
 
     def first(self) -> SearchStep:
         p = self.points[0]
-        return SearchStep(p.exposure, False, self._progress(0), p.gain)
+        return SearchStep(p.exposure, False, self._progress(0), p.gain, step=1, of=len(self.points))
 
     def _progress(self, i: int) -> str:
         p = self.points[i]
@@ -138,7 +138,8 @@ class Tune(object):
         if self._i >= len(self.points):
             return self._finish()
         nxt = self.points[self._i]
-        return SearchStep(nxt.exposure, False, self._progress(self._i), nxt.gain)
+        return SearchStep(nxt.exposure, False, self._progress(self._i), nxt.gain, step=self._i + 1,
+                          of=len(self.points))
 
     def _dead(self, q: TunePoint) -> bool:
         """Over-exposed for sure: a point no longer and no higher in gain was already over (or bright)."""

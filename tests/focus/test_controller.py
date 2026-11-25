@@ -831,10 +831,13 @@ def test_tune_runs_at_start_and_settles(connect, make, source):
     ctrl = _tuned(make)
     ctrl.begin(cid)
     assert source.calls[0] == ('start', None, 0.1, 100.0)  # the first point: no restart for it
-    assert page.json('progress', what='tune')['message'] == 'Tuning: 1 of 2 · 0.1 s'
+    first = page.json('progress', what='tune')
+    assert first['message'] == 'Tuning: 1 of 2 · 0.1 s'
+    assert (first['step'], first['of']) == (1, 2)  # for the page's step bar
     source.frames.put(raw_frame((), exposure=0.1))
     step = page.json('progress', what='tune', pump=ctrl.service)
     assert step['message'] == 'Tuning: 2 of 2 · 0.2 s' and step['done'] is False
+    assert (step['step'], step['of']) == (2, 2)
     assert ('set_camera', 0.2, 100.0) in source.calls
     source.frames.put(raw_frame(GRID, exposure=0.2))
     step = page.json('progress', what='tune', pump=ctrl.service)

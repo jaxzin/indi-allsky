@@ -151,7 +151,7 @@
         }
         var rate = 1 / every;
         var n = rate >= 1 ? Math.round(rate) : Number(rate.toFixed(1));
-        return 'Live video · ' + n + (n === 1 ? ' picture a second' : ' pictures a second');
+        return 'Live video · ' + n + ' fps';  // frames per second
     }
 
     // -- commands this page is waiting on: [{id, kind, btn?}]. Each returns a new list.
@@ -170,6 +170,23 @@
             save: {hidden: saved, disabled: !controls || busy || cancelling},
             cancel: {disabled: !controls || cancelling, busy: cancelling, label: cancelling ? 'Cancelling\u2026' : 'Cancel'}
         };
+    }
+
+    // The step bar's fill (0-100) for a tune or pick progress message; null hides the bar. The tune's point N is
+    // being taken, so N - 1 are done; a pick frame's message arrives once that frame is in.
+    function stepBar(msg) {
+        if (!msg || msg.done === true || !(msg.of > 0)) {
+            return null;
+        }
+        var done;
+        if (msg.what === 'tune' && msg.step > 0) {
+            done = msg.step - 1;
+        } else if (msg.what === 'pick' && msg.frame > 0) {
+            done = msg.frame;
+        } else {
+            return null;
+        }
+        return Math.round(Math.min(1, done / msg.of) * 100);
     }
 
     // One of the idle page's start buttons. `starting`: a start was sent; `mine`: by this button.
@@ -542,7 +559,7 @@
     var pure = {
         signed: signed, fitModel: fitModel, drawableFit: drawableFit, motorInfo: motorInfo,
         autofocusEstimate: autofocusEstimate, autofocusLabel: autofocusLabel, graphTarget: graphTarget,
-        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, stepHelp: stepHelp, startButton: startButton, autofocusRows: autofocusRows,
+        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, stepHelp: stepHelp, stepBar: stepBar, startButton: startButton, autofocusRows: autofocusRows,
         secondsLeft: secondsLeft, stageWords: stageWords,
         pendingDropKind: pendingDropKind, pendingPicture: pendingPicture, pendingSpins: pendingSpins,
         pendingAnswered: pendingAnswered,
@@ -1226,6 +1243,9 @@
             return;
         }
         setText($id('fs-progress'), typeof msg.message === 'string' ? msg.message : '');
+        if (msg.what === 'pick' || msg.what === 'tune') {
+            renderStepBar(msg);
+        }
         if (msg.what === 'pick') {
             S.picking = msg.done !== true;
             S.pending = pendingDropKind(S.pending, 'pick');
@@ -2273,6 +2293,17 @@
             });
         }
         renderAutofocusTime();
+    }
+
+    // The tune's and the pick's bar, under the steps, with the step's words under it.
+    function renderStepBar(msg) {
+        var fill = stepBar(msg);
+        var bar = $id('fs-step-bar');
+        if (bar && fill !== null) {
+            bar.value = fill;
+            setText($id('fs-step-msg'), typeof msg.message === 'string' ? msg.message : '');
+        }
+        show($id('fs-step-prog'), fill !== null);
     }
 
     // The bar and "about N s left", counting down from the estimate between messages.
