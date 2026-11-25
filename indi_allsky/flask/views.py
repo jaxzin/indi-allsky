@@ -7540,6 +7540,10 @@ class FocusView(TemplateView):
         context['can_start'] = bool(current_user.is_authenticated and current_user.is_admin and self.verify_admin_network())
         context['motor_configured'] = bool(self.indi_allsky_config.get('FOCUSER', {}).get('CLASSNAME'))
         context['focus_ws_url'] = ws_url
+        # the script's address changes with the file: static files are served with no Cache-Control, so a browser
+        # could otherwise keep running the old script after a deploy
+        js = os.path.join(bp_allsky.static_folder, 'js', 'focus_session.js')
+        context['focus_js_version'] = int(os.stat(js).st_mtime) if os.path.exists(js) else 0
 
         return context
 

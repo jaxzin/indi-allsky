@@ -140,6 +140,12 @@ def test_start_during_long_exposure_breaks_wait(rig):
     rig.worker.focus.stop('done')
 
 
+def test_a_start_without_a_plan_is_a_preview(rig):
+    # a page from before the two start buttons sends no plan: it must never run on into a pick or a lens move
+    start_session(rig)
+    assert rig.worker.focus.controller._plan == 'preview'
+
+
 def test_start_saves_the_camera_state_next_to_the_socket(rig):
     start_session(rig)
     with open(rig.state_path) as f:

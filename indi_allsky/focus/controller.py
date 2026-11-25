@@ -1759,7 +1759,8 @@ class FocusService(object):
                     self._error(cid, kind, MSG_START_FAILED)
                     continue
                 self.controller = controller
-                controller.begin(cid, msg.get('plan', PLAN_AUTOFOCUS))
+                # no plan: a page older than the two start buttons; a preview never moves the lens unasked
+                controller.begin(cid, msg.get('plan', PLAN_PREVIEW))
                 started = controller.active  # False when the source failed to start
                 self._reap()  # a failed start must not take the rest of this batch
             else:

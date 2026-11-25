@@ -7,6 +7,7 @@ when the test wants it up. The admin check is the real `verify_admin_network()`.
 
 from __future__ import annotations
 
+import re
 import types
 
 import pytest
@@ -235,7 +236,8 @@ def test_new_page_has_the_live_view_and_its_script(page):
     for gone in ('FOCUS_CCW', 'FOCUS_CW', 'STEP_DEGREES', 'data-motor-url', 'ajax/focuscontroller',
                  'Autofocus comes in a later update.', 'Inward/Outward'):
         assert gone not in html, gone  # the lens is capture's now (contract section 5)
-    assert 'js/focus_session.js' in html
+    # the script's address changes with the file, so a deploy never leaves a browser on the old script
+    assert re.search(r'js/focus_session\.js\?v=\d+"', html)
     assert '>Start preview</button>' in html
     assert 'Normal pictures pause while you focus.' in html
     assert '>Save focus</button>' in html and '>Cancel</button>' in html
