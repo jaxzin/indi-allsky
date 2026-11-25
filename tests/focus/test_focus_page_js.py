@@ -419,3 +419,10 @@ def test_the_tune_holds_the_lens_controls():
               ' h.tuneHoldsLens({tuning: false, searching: true}), h.tuneHoldsLens({tuning: false, searching: false})]));')
 
     assert got == [True, True, False]
+
+
+def test_save_waits_for_a_tune_or_a_pick():
+    got = run('var f = h.stepRunning; console.log(JSON.stringify([f({tuning: true}), f({searching: true}),'
+              ' f({picking: true}), f({tuning: false, searching: false, picking: false})]));')
+
+    assert got == [True, True, True, False]

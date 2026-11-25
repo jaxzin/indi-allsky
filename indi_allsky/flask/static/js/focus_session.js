@@ -178,6 +178,12 @@
         return !!(o.tuning || o.searching);
     }
 
+    // A tune, search or pick is under way: Save waits for it (nothing measured yet says the focus is good).
+    // `o`: {tuning, searching, picking}.
+    function stepRunning(o) {
+        return !!(o.tuning || o.searching || o.picking);
+    }
+
     // The step bar's fill (0-100) for a tune or pick progress message; null hides the bar. The tune's point N is
     // being taken, so N - 1 are done; a pick frame's message arrives once that frame is in.
     function stepBar(msg) {
@@ -566,7 +572,7 @@
     var pure = {
         signed: signed, fitModel: fitModel, drawableFit: drawableFit, motorInfo: motorInfo,
         autofocusEstimate: autofocusEstimate, autofocusLabel: autofocusLabel, graphTarget: graphTarget,
-        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, stepHelp: stepHelp, stepBar: stepBar, tuneHoldsLens: tuneHoldsLens, startButton: startButton, autofocusRows: autofocusRows,
+        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, stepHelp: stepHelp, stepBar: stepBar, tuneHoldsLens: tuneHoldsLens, stepRunning: stepRunning, startButton: startButton, autofocusRows: autofocusRows,
         secondsLeft: secondsLeft, stageWords: stageWords,
         pendingDropKind: pendingDropKind, pendingPicture: pendingPicture, pendingSpins: pendingSpins,
         pendingAnswered: pendingAnswered,
@@ -1841,7 +1847,7 @@
             return;  // a watcher's page
         }
         var afSave = $id('fs-af-save');
-        var look = exitButtons(S.controls, !!afSave && !afSave.hidden, lensBusy(), S.cancelling);
+        var look = exitButtons(S.controls, !!afSave && !afSave.hidden, lensBusy() || stepRunning(S), S.cancelling);
         show(save, !look.save.hidden);
         save.disabled = look.save.disabled;
         cancel.disabled = look.cancel.disabled;
@@ -1870,7 +1876,7 @@
         af.classList.toggle('tw:btn-primary', !busy && !saved);
         var save = $id('fs-af-save');
         show(save, saved);
-        save.disabled = !S.controls;
+        save.disabled = !S.controls || stepRunning(S);
         if (busy) {
             setLabel(af, 'Stop');
             af.disabled = !ready;
