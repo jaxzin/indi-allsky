@@ -115,6 +115,7 @@ from indi_allsky.focus.exposure_search import FOUND_STARS
 from indi_allsky.focus.exposure_search import MSG_NO_STARS
 from indi_allsky.focus.exposure_search import brightness
 from indi_allsky.focus.fit import fit_curve
+from indi_allsky.focus.frame import ISO_CLOCK_FORMAT
 from indi_allsky.focus.frame import Stretch
 from indi_allsky.focus.frame import draw_clock
 from indi_allsky.focus.frame import encode_jpeg
@@ -312,8 +313,10 @@ class FocusController(object):
                  saved_camera: Optional[dict] = None,
                  exposure_min: Optional[float] = None, exposure_max: Optional[float] = None,
                  gain_min: Optional[float] = None, gain_max: Optional[float] = None,
-                 sensor: Optional[tuple[int, int]] = None):
-        """exposure_min .. gain_max: what the camera takes (None: not known). The page's controls stay inside them
+                 sensor: Optional[tuple[int, int]] = None, clock_format: str = ISO_CLOCK_FORMAT):
+        """clock_format: the strftime format of the time stamped on each picture (frame.clock_format).
+
+        exposure_min .. gain_max: what the camera takes (None: not known). The page's controls stay inside them
         and set_camera refuses anything outside. A source whose `can_set_gain()` is False keeps its gain: the gain
         limits are then None and set_camera leaves the gain as it is.
 
@@ -327,6 +330,7 @@ class FocusController(object):
         is no focus motor. motor_reason: why a configured motor could not be used (None when it works or none is
         configured). The lens's on_change must call `on_lens_change`."""
         self.source = source
+        self._clock_format = clock_format
         can_set_gain = getattr(source, 'can_set_gain', None)
         self._gain_settable = bool(can_set_gain()) if callable(can_set_gain) else True
         if not self._gain_settable:
@@ -1500,7 +1504,7 @@ class FocusController(object):
 
         # -- preview -------------------------------------------------------------------------------------------------
         img = preview(gray, self._display_stretch(snap, gray, clip, full_scale))  # a new uint8 image: the clock never touches what was measured
-        draw_clock(img, capture_time, n)
+        draw_clock(img, capture_time, n, self._clock_format)
         self.link.broadcast_frame(pack_frame(encode_jpeg(img), n, capture_time, frame.exposure, frame.gain,
                                              snap['cmd_id']))
         self.link.broadcast_json({

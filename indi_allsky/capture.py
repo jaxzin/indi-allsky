@@ -28,6 +28,7 @@ from .focus.capture_session import FocusGlue
 from .focus.capture_session import open_link as focus_open_link
 from .focus.capture_session import state_path_for as focus_state_path_for
 from .focus.controller import focus_sleep
+from .focus.frame import clock_format as focus_clock_format
 from .focus.controller import focus_wait_turn
 from .focus.controller import run_session_pass
 from .focus.indi_stream import focus_startup_restore
@@ -2050,6 +2051,9 @@ class CaptureWorker(Process):
                 open_focuser=self._focus_focuser_opener(),
                 travel_limit_degrees=float(self.config.get('FOCUSER', {}).get('TRAVEL_LIMIT_DEGREES', 360)),
                 slack_degrees=float(self.config.get('FOCUSER', {}).get('SLACK_DEGREES', 30)),
+                # the time on the focus pictures reads like the one the overlay prints on the sky pictures
+                clock_format=focus_clock_format(self.config.get('IMAGE_LABEL_SYSTEM', 'pillow'),
+                                                self.config.get('IMAGE_LABEL_TEMPLATE', '')),
             )
         except Exception:
             logger.exception('Focus: the live focus service could not be set up')

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime
 import functools
+import re
 import struct
 from dataclasses import dataclass
 from typing import Any
@@ -128,18 +129,43 @@ def preview(gray: np.ndarray, stretch: Optional[Stretch]) -> np.ndarray:
 # --- clock --------------------------------------------------------------------------------------------------------
 
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
+CLOCK_FRACTION = 40      # the clock's glyphs are the picture's height over this ...
+CLOCK_MIN_HEIGHT = 8     # ... and never fewer rows than this, so a small region's clock stays readable
+_CLOCK_CHARS = '0123456789:.# '
+ISO_CLOCK_FORMAT = '%Y-%m-%dT%H:%M:%S'
+_TIMESTAMP_FIELD = re.compile(r'\{timestamp:([^{}]+)\}')
 
 
-def clock_text(capture_time: float, frame_no: int) -> str:
-    t = datetime.datetime.fromtimestamp(capture_time, datetime.timezone.utc)
-    return '{0:s}.{1:03d} #{2:d}'.format(t.strftime('%H:%M:%S'), t.microsecond // 1000, frame_no)
+def clock_format(label_system: str, template: str) -> str:
+    """The strftime format the overlay prints the sky pictures' timestamp with: the first `{timestamp:FORMAT}` field
+    of IMAGE_LABEL_TEMPLATE, outside its `#` setting lines. ISO 8601 when the labels are off (IMAGE_LABEL_SYSTEM is
+    neither pillow nor opencv) or the template has no such field."""
+    if label_system not in ('pillow', 'opencv'):
+        return ISO_CLOCK_FORMAT
+    for line in (template or '').splitlines():
+        if line.lstrip().startswith('#'):
+            continue
+        m = _TIMESTAMP_FIELD.search(line)
+        if m:
+            return m.group(1)
+    return ISO_CLOCK_FORMAT
+
+
+def clock_text(capture_time: float, fmt: str = ISO_CLOCK_FORMAT) -> str:
+    """Local time, like the timestamp the overlay prints on the sky pictures (image.py: datetime.fromtimestamp), in
+    `fmt`. A format that ends in seconds gets milliseconds after them, so the stamp shows the frames' pace."""
+    t = datetime.datetime.fromtimestamp(capture_time)
+    text = t.strftime(fmt)
+    if fmt.endswith('%S'):
+        text += '.{0:03d}'.format(t.microsecond // 1000)
+    return text
 
 
 @functools.lru_cache(maxsize=16)
 def _scale_for_ink_height(height: int, thickness: int) -> float:
     """Font scale whose glyphs are `height` rows tall. getTextSize's height is only a nominal line height, so measure
     the ink of a sample drawn at scale 1.0."""
-    sample = '0123456789:.#'
+    sample = _CLOCK_CHARS.strip()
     (w, h), baseline = cv2.getTextSize(sample, _FONT, 1.0, thickness)
     canvas = np.zeros((h + baseline + 4 * thickness, w + 4 * thickness), np.uint8)
     cv2.putText(canvas, sample, (thickness, h + thickness), _FONT, 1.0, 255, thickness, cv2.LINE_AA)
@@ -147,23 +173,44 @@ def _scale_for_ink_height(height: int, thickness: int) -> float:
     return height / float(rows.max() - rows.min() + 1)
 
 
-def draw_clock(img: np.ndarray, capture_time: float, frame_no: int) -> None:
-    """Draw `HH:MM:SS.mmm #frame` (UTC) in the bottom-left, white on a black box. Text is img height // 15 tall."""
-    text = clock_text(capture_time, frame_no)
-    height = max(img.shape[0] // 15, 6)
+@functools.lru_cache(maxsize=32)
+def _cell(scale: float, thickness: int, extra: str = '') -> Tuple[int, int, int]:
+    """(width, height, baseline) of one character cell: the widest of the digits, the clock's punctuation and `extra`
+    (the format's other characters), so every character gets the same room and the digits never shift."""
+    chars = _CLOCK_CHARS + extra
+    width = max(cv2.getTextSize(c, _FONT, scale, thickness)[0][0] for c in chars)
+    (_, height), baseline = cv2.getTextSize(chars, _FONT, scale, thickness)
+    return width, height, baseline
+
+
+def draw_clock(img: np.ndarray, capture_time: float, frame_no: int, fmt: str = ISO_CLOCK_FORMAT) -> None:
+    """Draw the capture time (local, in `fmt`; see clock_text) in the bottom-left corner and `#frame` in the
+    bottom-right, each white on a black box, one fixed-width cell per character (OpenCV has no monospace font), both
+    the same size. Glyphs are img height // CLOCK_FRACTION tall."""
+    time_text = clock_text(capture_time, fmt)
+    frame_text = '#{0:d}'.format(frame_no)
+    height = max(img.shape[0] // CLOCK_FRACTION, CLOCK_MIN_HEIGHT)
 
     thickness = max(1, height // 12)
     scale = _scale_for_ink_height(height, thickness)
-    (text_w, text_h), baseline = cv2.getTextSize(text, _FONT, scale, thickness)
+    cell_w, text_h, baseline = _cell(scale, thickness, ''.join(sorted(set(time_text) - set(_CLOCK_CHARS))))
 
-    pad = max(2, height // 6)
+    pad = max(2, height // 5)
     img_h, img_w = img.shape[:2]
-    box_x1 = min(text_w + 2 * pad, img_w)
     box_y0 = max(img_h - (text_h + baseline + 2 * pad), 0)
-    img[box_y0:img_h, 0:box_x1] = 0
-
     white = 255 if img.ndim == 2 else (255,) * img.shape[2]
-    cv2.putText(img, text, (pad, img_h - pad - baseline), _FONT, scale, white, thickness, cv2.LINE_AA)
+    y = img_h - pad - baseline
+
+    def stamp(text: str, box_x0: int) -> None:
+        box_x0 = max(box_x0, 0)
+        img[box_y0:img_h, box_x0:min(box_x0 + len(text) * cell_w + 2 * pad, img_w)] = 0
+        for i, c in enumerate(text):
+            w = cv2.getTextSize(c, _FONT, scale, thickness)[0][0]
+            cv2.putText(img, c, (box_x0 + pad + i * cell_w + (cell_w - w) // 2, y), _FONT, scale, white, thickness,
+                        cv2.LINE_AA)
+
+    stamp(time_text, 0)
+    stamp(frame_text, img_w - (len(frame_text) * cell_w + 2 * pad))  # right-aligned in its corner
 
 
 # --- encode and header --------------------------------------------------------------------------------------------

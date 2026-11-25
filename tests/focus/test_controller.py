@@ -244,7 +244,7 @@ def test_reading_measured_before_clock(connect, make, source, epoch, monkeypatch
 
     plain = run()
 
-    def white(img, capture_time, frame_no):
+    def white(img, capture_time, frame_no, fmt=None):
         img[...] = 255
 
     monkeypatch.setattr(controller_mod, 'draw_clock', white)

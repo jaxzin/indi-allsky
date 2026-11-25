@@ -57,15 +57,16 @@
     .fs-lens-btns #fs-af-btn, .fs-lens-btns #fs-af-save { grid-column: 1 / -1; }
     .fs-lens-btns .tw\:btn { white-space: nowrap; }
     .fs-clear-row { display: flex; justify-content: flex-end; }
-    .fs-pic { grid-area: pic; position: relative; background: #000; border: 1px solid var(--color-base-300); border-radius: 8px; overflow: hidden; touch-action: manipulation; }
+    .fs-pic { grid-area: pic; align-self: start; position: relative; background: #000; border: 1px solid var(--color-base-300); border-radius: 8px; overflow: hidden; touch-action: manipulation; }
     .fs-pic canvas, .fs-pic svg { display: block; width: 100%; height: auto; }
     /* the rings take the picture's box, not the panel's: the panel can be taller than the picture */
     .fs-pic svg { position: absolute; left: 0; top: 0; pointer-events: none; }
     .fs-pic .fs-close { position: absolute; top: 6px; right: 6px; z-index: 3; }
     .fs-num { grid-area: num; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-    .fs-status { grid-area: status; display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 0.9rem; white-space: nowrap; min-width: 0; }
+    .fs-status { grid-area: status; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; font-weight: 600; font-size: 0.9rem; white-space: nowrap; min-width: 0; }
+    .fs-status-row { display: flex; align-items: center; gap: 8px; }
     .fs-status .fs-age { font-variant-numeric: tabular-nums; }
-    .fs-status .fs-stxt { overflow: hidden; text-overflow: ellipsis; }
+    .fs-status .fs-stxt { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
     .fs-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: currentColor; }
     .fs-live[data-status="live"] .fs-status { color: var(--color-success); }
     .fs-live[data-status="waiting"] .fs-status { color: var(--color-warning); }
@@ -183,7 +184,8 @@
         </div>
 
         <div class="fs-status" aria-live="off">
-            <span class="fs-dot"></span><span id="fs-age" class="fs-age"></span><span id="fs-stxt" class="fs-stxt">Connecting</span>
+            <span id="fs-stxt" class="fs-stxt">Connecting</span>
+            <span class="fs-status-row"><span class="fs-dot"></span><span id="fs-age" class="fs-age"></span></span>
         </div>
         <div id="fs-mode" class="fs-mode fs-muted"></div>
 

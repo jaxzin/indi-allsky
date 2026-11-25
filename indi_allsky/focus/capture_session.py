@@ -30,6 +30,7 @@ from indi_allsky.focus.controller import StartRefused
 from indi_allsky.focus.exposure_search import SHORTEST_FLOOR_S
 from indi_allsky.focus.exposure_search import ExposureSearch
 from indi_allsky.focus.exposure_search import default_ceiling
+from indi_allsky.focus.frame import ISO_CLOCK_FORMAT
 from indi_allsky.focus.tune import Tune
 from indi_allsky.focus.tune import ladder_exposures
 from indi_allsky.focus.tune import ladder_gains
@@ -145,13 +146,15 @@ class FocusGlue(object):
                  notify: Optional[Callable[[str, str], None]] = None,
                  epoch: Callable[[], float] = time.time,
                  open_focuser: Optional[Callable[[], object]] = None,
-                 travel_limit_degrees: float = 360.0, slack_degrees: float = 30.0):
+                 travel_limit_degrees: float = 360.0, slack_degrees: float = 30.0,
+                 clock_format: str = ISO_CLOCK_FORMAT):
         """exposure_max: config CCD_EXPOSURE_MAX, the longest exposure the session may pick (at most 15 s).
         notify(key, message): raises an indi-allsky notification; called when a required camera property could not
         be put back.
         open_focuser: opens the configured focus motor's driver (None: no motor is configured). It is opened at each
         session start and deinit at its end; when it fails to open, the session runs without lens controls.
-        travel_limit_degrees, slack_degrees: config FOCUSER TRAVEL_LIMIT_DEGREES and SLACK_DEGREES."""
+        travel_limit_degrees, slack_degrees: config FOCUSER TRAVEL_LIMIT_DEGREES and SLACK_DEGREES.
+        clock_format: the strftime format of the time stamped on the pictures (frame.clock_format)."""
         self.camera = camera
         self.link = link
         self.ccd_info = ccd_info or {}
@@ -165,6 +168,7 @@ class FocusGlue(object):
         self._open_focuser = open_focuser
         self._limit_deg = float(travel_limit_degrees)
         self._slack_deg = float(slack_degrees)
+        self._clock_format = clock_format
         self._driver = None
         self._lens = None
         video = has_video(camera)
@@ -235,6 +239,7 @@ class FocusGlue(object):
                 gain_min=gain_min,
                 gain_max=gain_max,
                 sensor=sensor,
+                clock_format=self._clock_format,
             )
             holder.append(controller)
             return controller
