@@ -21,9 +21,40 @@
 
     /* live: one set of boxes, arranged by grid areas (desktop two columns, phone section 8.3) */
     .fs-live { display: grid; gap: 8px 16px; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-               grid-template-rows: auto 1fr auto auto auto;
-               grid-template-areas: "warn warn" "pic num" "pic rest" "status rest" "mode rest" "cam rest"; }
+               grid-template-rows: auto auto auto 1fr auto auto auto;
+               grid-template-areas: "warn warn" "stage stage" "pic num" "pic rest" "status rest" "mode rest" "cam rest"; }
     .fs-live > .fs-warn { grid-area: warn; }
+
+    /* the session's steps (Gitea issue 4) */
+    .fs-stages { grid-area: stage; padding: 8px 12px; }
+    .fs-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; font-size: 0.9rem; }
+    .fs-steps li { white-space: nowrap; }
+    .fs-steps li + li::before { content: "\2500"; margin: 0 8px; opacity: 0.4; }
+    .fs-step-done { color: var(--color-success); }
+    .fs-step-current { font-weight: 700; color: var(--color-primary); }
+    .fs-step-todo, .fs-step-skipped { opacity: 0.6; }
+    .fs-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    .fs-af { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+    .fs-af progress { color: var(--color-primary); }
+    .fs-af-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 0.9rem; }
+    .fs-af-title { font-weight: 700; white-space: pre; }
+    .fs-af-left { font-variant-numeric: tabular-nums; }
+    .fs-af ol { list-style: none; margin: 0; padding: 0; font-size: 0.85rem; white-space: pre; }
+    .fs-af-msg { margin-top: 6px; }
+
+    /* loading signs (Gitea issue 5) */
+    .fs-wait { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; gap: 8px;
+               color: #e5e7eb; background: rgba(0, 0, 0, 0.55); font-size: 0.9rem; pointer-events: none; }
+    .fs-idle-pic { position: relative; min-height: 120px; }
+
+    /* the lens: graph, nudges, buttons */
+    .fs-ghead { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .fs-graph { width: 100%; height: 220px; display: block; background: var(--color-base-100); border-radius: 6px; touch-action: none; cursor: crosshair; }
+    .fs-nudge { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+    .fs-lens-btns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+    .fs-lens-btns #fs-af-btn { grid-column: 1 / -1; }
+    .fs-lens-btns .tw\:btn { white-space: nowrap; }
+    .fs-clear-row { display: flex; justify-content: flex-end; }
     .fs-pic { grid-area: pic; position: relative; background: #000; border: 1px solid var(--color-base-300); border-radius: 8px; overflow: hidden; touch-action: manipulation; }
     .fs-pic canvas, .fs-pic svg { display: block; width: 100%; height: auto; }
     .fs-pic svg { position: absolute; left: 0; top: 0; height: 100%; pointer-events: none; }
@@ -50,7 +81,6 @@
     .fs-stars-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 220px; overflow: auto; }
     .fs-stars-list button { width: 100%; text-align: left; justify-content: flex-start; }
     .fs-trace { width: 100%; height: 140px; display: block; background: var(--color-base-100); border-radius: 6px; }
-    .fs-motor { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 6px; }
 
     /* Move region: the whole-sensor picture with a box to drag */
     .fs-region { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.85); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; }
@@ -63,10 +93,11 @@
     @media (max-width: 767px) {
         .fs { padding: 8px 0; }
         .fs-live { gap: 6px 10px; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); grid-template-rows: auto;
-                   grid-template-areas: "warn warn" "pic num" "status status" "mode mode" "cam cam" "rest rest"; }
+                   grid-template-areas: "warn warn" "stage stage" "pic num" "status status" "mode mode" "cam cam" "rest rest"; }
+        .fs-graph { height: 170px; }
         .fs-value { font-size: 1.9rem; }
         .fs-live.fs-big { grid-template-columns: minmax(0, 1fr);
-                          grid-template-areas: "warn" "num" "pic" "status" "mode" "cam" "rest"; }
+                          grid-template-areas: "warn" "stage" "num" "pic" "status" "mode" "cam" "rest"; }
         .fs-live.fs-big .fs-num { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
         .fs-live.fs-big .fs-trace { display: none; }
     }
@@ -78,7 +109,7 @@
      data-focus-session
      data-ws-url="{{ focus_ws_url }}"
      data-poll-url="{{ url_for('indi_allsky.js_focus_view') }}"
-     data-motor-url="{{ url_for('indi_allsky.focus_controller_view') }}"
+     data-motor-configured="{{ '1' if motor_configured else '0' }}"
      data-reason="{{ focus_decision.reason }}">
 
     <div id="fs-toast" class="fs-toast tw:alert tw:alert-error" role="status" aria-live="polite" hidden></div>
@@ -107,7 +138,10 @@
                 <span>Score: <b id="focus-score">0.00</b></span>
                 <span>Stars: <b id="focus-stars">0</b></span>
             </div>
-            <canvas id="image-canvas"></canvas>
+            <div class="fs-idle-pic">
+                <canvas id="image-canvas"></canvas>
+                <div id="fs-idle-wait" class="fs-wait" role="status"><span class="tw:loading tw:loading-spinner tw:loading-sm" aria-hidden="true"></span> Loading latest picture&hellip;</div>
+            </div>
         </div>
     </section>
 
@@ -118,8 +152,19 @@
             {% if can_start %}<button type="button" id="fs-keep-going" class="tw:btn tw:btn-sm">Keep going</button>{% endif %}
         </div>
 
+        <nav id="fs-stages" class="fs-stages fs-panel" aria-label="Focus session steps">
+            <ol id="fs-steps" class="fs-steps"></ol>
+            <div id="fs-af" class="fs-af" role="status" hidden>
+                <div class="fs-af-head"><span id="fs-af-title" class="fs-af-title">Autofocus</span><span id="fs-af-left" class="fs-af-left fs-muted"></span></div>
+                <progress id="fs-af-bar" class="tw:progress tw:w-full" max="100" aria-label="Autofocus progress"></progress>
+                <ol id="fs-af-stages"></ol>
+            </div>
+            <div id="fs-af-msg" class="fs-af-msg fs-sub" role="status" hidden></div>
+        </nav>
+
         <div id="fs-pic" class="fs-pic">
             <canvas id="fs-canvas" width="512" height="512" aria-label="Live picture of the focus region"></canvas>
+            <div id="fs-pic-wait" class="fs-wait" role="status"><span class="tw:loading tw:loading-spinner tw:loading-md" aria-hidden="true"></span> Starting live video&hellip;</div>
             <svg id="fs-rings" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" preserveAspectRatio="none" aria-hidden="true"></svg>
             <button type="button" id="fs-shrink" class="fs-close tw:btn tw:btn-sm tw:btn-circle" aria-label="Close the large picture" hidden>&#x2715;</button>
         </div>
@@ -196,27 +241,36 @@
             <div id="fs-progress" class="fs-sub" role="status"></div>
             {% if can_start %}
             <div id="fs-next" class="fs-sub fs-muted" hidden>
-                {% if motor_configured %}Focus by hand with Inward/Outward.{% else %}Turn the focus by hand and watch the size fall.{% endif %}
-                Autofocus comes in a later update.
+                <span id="fs-next-motor" {% if not motor_configured %}hidden{% endif %}>Press Autofocus, or nudge the lens and watch the star size.</span>
+                <span id="fs-next-hand" {% if motor_configured %}hidden{% endif %}>Turn the focus by hand and watch the size fall.</span>
             </div>
             {% endif %}
 
-            {% if motor_configured %}
-            <div id="fs-motor" class="fs-panel">
+            {# Whether this session has a motor is capture's word (`state.motor.ok`); motor_configured is the first guess. #}
+            <div id="fs-graph-panel" class="fs-panel tw:flex tw:flex-col tw:gap-2" {% if not motor_configured %}hidden{% endif %}>
+                <div class="fs-ghead"><span id="fs-g-size"></span><span id="fs-g-lens"></span></div>
+                <canvas id="fs-graph" class="fs-graph" role="img" aria-label="Star size against lens position"></canvas>
+                <div id="fs-g-note" class="fs-sub fs-muted" role="status"></div>
                 {% if can_start %}
-                <div class="fs-motor">
-                    <button type="button" id="FOCUS_CCW" class="tw:btn tw:btn-primary">&#x25C0; Inward</button>
-                    {{ form_focuscontroller.STEP_DEGREES(class='tw:select tw:select-sm') }}
-                    <button type="button" id="FOCUS_CW" class="tw:btn tw:btn-error">Outward &#x25B6;</button>
+                <div class="fs-nudge" role="group" aria-label="Move the lens">
+                    <button type="button" id="fs-coarse-in" class="tw:btn tw:btn-sm" aria-label="Inward, a big step" title="Inward, a big step">&#x25C0;&#x25C0;</button>
+                    <button type="button" id="fs-fine-in" class="tw:btn tw:btn-sm" aria-label="Inward, a small step" title="Inward, a small step">&#x25C0;</button>
+                    <button type="button" id="fs-fine-out" class="tw:btn tw:btn-sm" aria-label="Outward, a small step" title="Outward, a small step">&#x25B6;</button>
+                    <button type="button" id="fs-coarse-out" class="tw:btn tw:btn-sm" aria-label="Outward, a big step" title="Outward, a big step">&#x25B6;&#x25B6;</button>
                 </div>
+                <div class="fs-lens-btns">
+                    <button type="button" id="fs-af-btn" class="tw:btn tw:btn-primary" disabled><span class="fs-label">Autofocus</span></button>
+                    <button type="button" id="fs-bestfit" class="tw:btn" disabled>Best fit</button>
+                    <button type="button" id="fs-back" class="tw:btn" aria-label="Back to where the lens was" disabled>&#x21A9;&#xFE0E; Back</button>
+                </div>
+                <div class="fs-clear-row"><button type="button" id="fs-clear" class="tw:btn tw:btn-link tw:btn-sm">Clear graph</button></div>
                 {% endif %}
             </div>
-            {% else %}
-            <div id="fs-hand" class="fs-panel">
+            <div id="fs-hand" class="fs-panel" {% if motor_configured %}hidden{% endif %}>
                 <canvas id="fs-trace" class="fs-trace" aria-label="The last minute of readings"></canvas>
                 <div id="fs-best" class="fs-sub fs-muted"></div>
             </div>
-            {% endif %}
+            <div id="fs-motor-reason" class="fs-sub fs-muted" hidden></div>
 
             {% if can_start %}
             <div class="fs-row"><button type="button" id="fs-done" class="tw:btn tw:btn-sm tw:btn-outline">End session</button></div>

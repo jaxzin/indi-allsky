@@ -128,7 +128,7 @@ def test_pending_refused_by_id_or_newest_of_its_kind():
     got = run('const p = [{id: 5, kind: "camera"}, {id: 6, kind: "motor"}, {id: 7, kind: "camera"}];'
               ' console.log(JSON.stringify([h.pendingRefused(p, "set_camera", 5).map(x => x.id),'
               ' h.pendingRefused(p, "set_camera", null).map(x => x.id),'
-              ' h.pendingRefused(p, "moved", undefined).map(x => x.id),'
+              ' h.pendingRefused(p, "move_to", undefined).map(x => x.id),'
               ' h.pendingRefused(p, "start", null).map(x => x.id)]));')
 
     assert got == [[6, 7], [5, 6], [5, 7], [5, 6, 7]]
@@ -236,3 +236,105 @@ def test_stretch_levels_in_words():
     got = run('console.log(JSON.stringify([h.fmtLevel(0.0025), h.fmtLevel(0.034), h.fmtLevel(0.5), h.fmtLevel(null)]));')
 
     assert got == ['0.25 %', '3.4 %', '50 %', '–']
+
+
+def test_motor_info_reads_the_contract_object_and_the_old_bool():
+    got = run('console.log(JSON.stringify([h.motorInfo({configured: true, ok: false, reason: "no driver"}),'
+              ' h.motorInfo(true), h.motorInfo(false), h.motorInfo(null)]));')
+
+    assert got[0] == {'configured': True, 'ok': False, 'reason': 'no driver'}
+    assert got[1] == {'configured': True, 'ok': True, 'reason': None}
+    assert got[2] == got[3] == {'configured': False, 'ok': False, 'reason': None}
+
+
+def test_fit_model_has_its_plateau_and_needs_numbers_to_draw():
+    fit = {'c': 50, 'a': 2, 'k': 0.1, 'P': 6, 'ok': True}
+    got = run('const f = {0:s}; console.log(JSON.stringify([h.fitModel(f, 50), h.fitModel(f, 50 + 15),'
+              ' h.fitModel(f, 500), h.drawableFit(f) !== null, h.drawableFit({{c: 1}}), h.drawableFit(null)]));'.format(
+                  json.dumps(fit)))
+
+    assert got[0] == pytest.approx(2)
+    assert got[1] == pytest.approx(2.5)
+    assert got[2] == 6
+    assert got[3:] == [True, None, None]
+
+
+def test_autofocus_estimate_follows_the_contract_formula():
+    # here 0, limit 400: window 200, start -200, end 200; rate min(50, 8 / 0.5) = 16
+    # (200 + 20) / 50 + 400 / 16 + 3 + 200 / 50 = 4.4 + 25 + 3 + 4 = 36.4, so 37
+    lens = {'position': 0, 'limit': 400, 'speed': 50, 'slack': 20, 'reachable': [-380, 400]}
+    got = run('const l = {0:s}; console.log(JSON.stringify([h.autofocusEstimate(l, 0.5),'
+              ' h.autofocusEstimate(l, null), h.autofocusLabel(37), h.autofocusLabel(null)]));'.format(json.dumps(lens)))
+
+    assert got == [37, None, 'Autofocus · about 37 s', 'Autofocus']
+
+
+def test_graph_target_snaps_to_best_fit_and_stays_reachable():
+    got = run('const f = {c: 58.4, ok: true}; console.log(JSON.stringify([h.graphTarget(60, [-380, 400], f, 2, 6),'
+              ' h.graphTarget(70, [-380, 400], f, 2, 6), h.graphTarget(-500, [-380, 400], f, 2, 6),'
+              ' h.graphTarget(60, [-380, 400], {c: 58.4, ok: false}, 2, 6)]));')
+
+    assert got == [58, 70, -380, 60]
+
+
+def test_graph_top_starts_from_the_points_and_the_plateau():
+    got = run('console.log(JSON.stringify([h.graphTop([], null, 4), h.graphTop([1, 2, 3, 4], null, 1),'
+              ' h.graphTop([1], {P: 10}, 1)]));')
+
+    assert got[0] == 4
+    assert got[1] == pytest.approx(4.6)
+    assert got[2] == pytest.approx(11)
+
+
+def test_points_fade_from_green_to_dark_purple():
+    got = run('console.log(JSON.stringify([h.fadeColor(0), h.fadeColor(1), h.fadeColor(2), h.fadeColor(9)]));')
+
+    assert got[0] == 'rgb(74,222,128)'
+    assert got[2] == got[3] == 'rgb(109,40,217)'
+    assert got[1] not in (got[0], got[2])
+
+
+def test_session_steps_with_and_without_a_motor():
+    got = run('const s = o => h.sessionSteps(o).map(x => x.key + ":" + x.state).join(" ");'
+              ' console.log(JSON.stringify([s({motor: true, tuning: true}), s({motor: true}),'
+              ' s({motor: true, stars: true}), s({motor: true, stars: true, afRunning: true}),'
+              ' s({motor: true, stars: true, afDone: true, checking: true}),'
+              ' s({motor: true, stars: true, checking: true}), s({motor: false, stars: true}),'
+              ' h.sessionSteps({motor: true}).map(x => x.label)]));')
+
+    assert got[0] == 'tune:current pick:todo autofocus:todo check:todo'
+    assert got[1] == 'tune:done pick:current autofocus:todo check:todo'
+    assert got[2] == 'tune:done pick:done autofocus:current check:todo'
+    assert got[3] == 'tune:done pick:done autofocus:current check:todo'
+    assert got[4] == 'tune:done pick:done autofocus:done check:current'
+    assert got[5] == 'tune:done pick:done autofocus:skipped check:current'
+    assert got[6] == 'tune:done pick:done hand:current'
+    assert got[7] == ['Tune', 'Pick stars', 'Autofocus', 'Check']
+
+
+def test_autofocus_rows_in_words():
+    got = run('console.log(JSON.stringify([h.autofocusRows(null, "scan", 38), h.autofocusRows(null, "park", 1),'
+              ' h.stageWords("fit"), h.stageWords("odd")]));')
+
+    assert [(r['words'], r['state']) for r in got[0]] == [
+        ('Moving to the start', 'done'), ('Scanning outward  (38 frames)', 'current'),
+        ('Finding best focus', 'todo'), ('Moving to best focus', 'todo')]
+    assert got[1][1]['words'] == 'Scanning outward  (1 frame)' and got[1][3]['state'] == 'current'
+    assert got[2:] == ['Finding best focus', 'odd']
+
+
+def test_seconds_left_counts_down_and_stops_at_zero():
+    got = run('console.log(JSON.stringify([h.secondsLeft(100, 40, 110), h.secondsLeft(100, 40, 200),'
+              ' h.secondsLeft(null, 40, 110)]));')
+
+    assert got == [30, 0, None]
+
+
+def test_pending_buttons_spin_until_capture_answers():
+    got = run('let p = []; p = h.pendingAdd(p, 3, "motor", "b1"); p = h.pendingAdd(p, 4, "autofocus", "b2");'
+              ' p = h.pendingAdd(p, null, "stop", "b2");'
+              ' const a = h.pendingAnswered(p, 4); const b = h.pendingAnswered(p, 3);'
+              ' console.log(JSON.stringify([h.pendingSpins(p, "b1"), a.map(x => x.kind), h.pendingSpins(b, "b1"),'
+              ' b.length, h.pendingPicture(b).id, h.pendingDropKind(p, "stop").length]));')
+
+    assert got == [True, ['motor', 'stop'], False, 3, 3, 2]

@@ -127,17 +127,21 @@ def test_new_page_idle_shows_start_only_for_admin_network(page):
     assert 'id="focus-start"' not in html
 
 
-def test_new_page_renders_motor_controls_and_passes_the_ws_url(page):
+def test_new_page_first_guess_at_the_motor_and_passes_the_ws_url(page):
     page.link_up()
     page.config['FOCUSER'] = {'CLASSNAME': 'focuser_x'}
 
     status, html = page.get()
-    assert 'id="FOCUS_CCW"' in html
+    assert 'data-motor-configured="1"' in html
+    assert '<div id="fs-graph-panel" class="fs-panel tw:flex tw:flex-col tw:gap-2" >' in html  # shown
+    assert '<div id="fs-hand" class="fs-panel" hidden>' in html
     assert 'data-ws-url="ws://localhost/indi-allsky/ws/focus"' in html
 
     page.config['FOCUSER'] = {}
     status, html = page.get()
-    assert 'id="FOCUS_CCW"' not in html
+    assert 'data-motor-configured="0"' in html
+    assert '<div id="fs-graph-panel" class="fs-panel tw:flex tw:flex-col tw:gap-2" hidden>' in html
+    assert '<div id="fs-hand" class="fs-panel" >' in html
 
 
 def test_idle_page_keeps_todays_picture_and_score(page):
@@ -162,16 +166,23 @@ def test_new_page_has_the_live_view_and_its_script(page):
     assert status == 200
     for element in ('fs-idle', 'fs-live', 'fs-canvas', 'fs-rings', 'fs-age', 'fs-stxt', 'fs-value', 'fs-sub',
                     'fs-pick', 'fs-stars-pop', 'fs-snr', 'fs-exp', 'fs-gain', 'fs-apply', 'fs-region-btn',
-                    'fs-region', 'fs-warn', 'fs-keep-going', 'fs-done', 'focus-start', 'FOCUS_CCW', 'FOCUS_CW',
-                    'STEP_DEGREES', 'fs-toast', 'fs-ended', 'fs-tune'):
+                    'fs-region', 'fs-warn', 'fs-keep-going', 'fs-done', 'focus-start', 'fs-toast', 'fs-ended',
+                    'fs-tune', 'fs-pic-wait', 'fs-idle-wait', 'fs-stages', 'fs-steps', 'fs-af', 'fs-af-title',
+                    'fs-af-bar', 'fs-af-left', 'fs-af-stages', 'fs-af-msg', 'fs-graph-panel', 'fs-g-size', 'fs-g-lens',
+                    'fs-graph', 'fs-g-note', 'fs-coarse-in', 'fs-fine-in', 'fs-fine-out', 'fs-coarse-out', 'fs-af-btn',
+                    'fs-bestfit', 'fs-back', 'fs-clear', 'fs-motor-reason', 'fs-hand', 'fs-trace', 'fs-next-motor',
+                    'fs-next-hand'):
         assert 'id="{0:s}"'.format(element) in html, element
-    assert 'data-motor-url="/indi-allsky/ajax/focuscontroller"' in html  # the same POST as today's page
+    for gone in ('FOCUS_CCW', 'FOCUS_CW', 'STEP_DEGREES', 'data-motor-url', 'ajax/focuscontroller',
+                 'Autofocus comes in a later update.', 'Inward/Outward'):
+        assert gone not in html, gone  # the lens is capture's now (contract section 5)
     assert 'js/focus_session.js' in html
-    assert 'id="fs-trace"' not in html  # the trace is for hand-turned rigs
     assert 'Start focusing' in html
     assert 'Normal pictures pause while you focus.' in html
     assert '>End session</button>' in html
-    assert 'Focus by hand with Inward/Outward.' in html and 'Autofocus comes in a later update.' in html
+    assert 'Press Autofocus, or nudge the lens and watch the star size.' in html
+    assert 'Starting live video' in html and 'Loading latest picture' in html
+    assert 'aria-label="Star size against lens position"' in html
 
 
 def test_new_page_without_motor_has_the_trace(page):
@@ -180,8 +191,9 @@ def test_new_page_without_motor_has_the_trace(page):
     status, html = page.get()
 
     assert 'id="fs-trace"' in html
-    assert 'id="FOCUS_CCW"' not in html
+    assert 'data-motor-configured="0"' in html
     assert 'Turn the focus by hand and watch the size fall.' in html
+    assert 'Autofocus comes in a later update.' not in html
 
 
 def test_watchers_get_no_controls(page):
@@ -194,9 +206,11 @@ def test_watchers_get_no_controls(page):
         assert status == 200
         assert 'No focus session is running. An admin can start one.' in html
         for element in ('focus-start', 'fs-done', 'fs-next', 'fs-pick', 'fs-keep-going', 'fs-apply', 'fs-region',
-                        'fs-exp-btn', 'fs-region-btn', 'fs-snr', 'fs-stars-chip', 'FOCUS_CCW', 'FOCUS_CW',
-                        'STEP_DEGREES', 'fs-stretch-btn', 'fs-stretch-pop', 'fs-relevel', 'fs-black', 'fs-white', 'fs-tune'):
+                        'fs-exp-btn', 'fs-region-btn', 'fs-snr', 'fs-stars-chip', 'fs-stretch-btn', 'fs-stretch-pop',
+                        'fs-relevel', 'fs-black', 'fs-white', 'fs-tune', 'fs-coarse-in', 'fs-fine-in', 'fs-fine-out',
+                        'fs-coarse-out', 'fs-af-btn', 'fs-bestfit', 'fs-back', 'fs-clear'):
             assert 'id="{0:s}"'.format(element) not in html, element
+        assert 'id="fs-graph"' in html and 'id="fs-steps"' in html  # they still see the graph and the steps
         assert 'js/focus_session.js' in html  # they still watch
 
 
