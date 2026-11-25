@@ -1,4 +1,4 @@
-"""`/focus` chooses the page: the live Focus page, or today's page with the reason.
+"""`/focus` is today's page, with a link to the live page (`/focus/live`) when the rig can run it, else the reason.
 
 App tier. The real app and the real `FocusView`; `TemplateView.__init__` (database: camera row, latest image) and
 `TemplateView.get_context` (status text, astrometry) are replaced by stand-ins. The link side is a real `LinkServer`
@@ -57,11 +57,15 @@ def page(flask_app, sock_path, closers, monkeypatch):
             s.start()
             closers.append(s)
 
-        def get(self, remote_addr=ADMIN_IP, admin=True):
+        def get(self, remote_addr=ADMIN_IP, admin=True, path='/indi-allsky/focus/live'):
             flask_app.set_user(is_admin=admin)
             with flask_app.app.test_client() as client:
-                resp = client.get('/indi-allsky/focus', environ_base={'REMOTE_ADDR': remote_addr})
+                resp = client.get(path, environ_base={'REMOTE_ADDR': remote_addr})
+            self.location = resp.headers.get('Location')
             return resp.status_code, resp.get_data(as_text=True)
+
+        def classic(self, **kw):
+            return self.get(path='/indi-allsky/focus', **kw)
 
     return Page()
 
@@ -72,7 +76,7 @@ def test_classic_for_indi_passive_with_reason(page):
     reason = decide('indi_passive', _Camera.name, None, True).reason
     assert reason
 
-    status, html = page.get()
+    status, html = page.classic()
 
     assert status == 200
     assert reason in html
@@ -83,7 +87,7 @@ def test_classic_for_indi_passive_with_reason(page):
 def test_classic_when_link_down_with_reason(page):
     reason = decide('indi', _Camera.name, None, False).reason
 
-    status, html = page.get()
+    status, html = page.classic()
 
     assert status == 200
     assert reason in html
@@ -95,7 +99,7 @@ def test_reason_is_html_escaped(page, monkeypatch):
     from indi_allsky.flask import views
     monkeypatch.setattr(views, 'decide', lambda *a, **k: RigDecision('classic', None, '<b>x</b> & y'))
 
-    status, html = page.get()
+    status, html = page.classic()
 
     assert '&lt;b&gt;x&lt;/b&gt; &amp; y' in html
     assert '<b>x</b>' not in html
@@ -105,10 +109,45 @@ def test_classic_page_without_reason_has_no_banner(page, monkeypatch):
     from indi_allsky.flask import views
     monkeypatch.setattr(views, 'decide', lambda *a, **k: RigDecision('classic', None, ''))
 
-    status, html = page.get()
+    status, html = page.classic()
 
     assert status == 200
     assert 'focus-reason' not in html
+
+
+def test_focus_links_to_the_live_page_when_the_rig_can_run_it(page):
+    page.link_up()
+
+    status, html = page.classic()
+
+    assert status == 200
+    assert 'id="focus-chart"' in html  # today's page stays the Focus page
+    assert '>Try the live focus</a>' in html
+    assert 'href="/indi-allsky/focus/live"' in html
+    assert 'data-focus-session' not in html
+
+
+def test_focus_has_no_link_when_the_rig_cannot(page):
+    status, html = page.classic()  # the link is down
+
+    assert 'Try the live focus' not in html
+
+
+def test_live_page_sends_a_rig_that_cannot_back_to_focus(page):
+    status, html = page.get()  # the link is down
+
+    assert status == 302
+    assert page.location.endswith('/indi-allsky/focus')
+
+
+def test_live_page_links_back_and_has_the_advanced_switch(page):
+    page.link_up()
+
+    status, html = page.get()
+
+    assert 'href="/indi-allsky/focus">Back to the Focus page</a>' in html
+    assert 'id="fs-advanced"' in html
+    assert '.fs:not(.fs-advanced) .fs-adv { display: none !important; }' in html
 
 
 def test_new_page_idle_shows_start_only_for_admin_network(page):
@@ -133,15 +172,34 @@ def test_new_page_first_guess_at_the_motor_and_passes_the_ws_url(page):
 
     status, html = page.get()
     assert 'data-motor-configured="1"' in html
-    assert '<div id="fs-graph-panel" class="fs-panel tw:flex tw:flex-col tw:gap-2" >' in html  # shown
-    assert '<div id="fs-hand" class="fs-panel" hidden>' in html
+    assert '<div id="fs-lens" class="fs-panel tw:flex tw:flex-col tw:gap-2" >' in html  # shown
+    assert '<div id="fs-hand" class="fs-panel fs-adv" hidden>' in html
+    assert '<button type="button" id="focus-start-af" class="tw:btn tw:btn-primary" >Autofocus</button>' in html
     assert 'data-ws-url="ws://localhost/indi-allsky/ws/focus"' in html
 
     page.config['FOCUSER'] = {}
     status, html = page.get()
     assert 'data-motor-configured="0"' in html
-    assert '<div id="fs-graph-panel" class="fs-panel tw:flex tw:flex-col tw:gap-2" hidden>' in html
-    assert '<div id="fs-hand" class="fs-panel" >' in html
+    assert '<div id="fs-lens" class="fs-panel tw:flex tw:flex-col tw:gap-2" hidden>' in html
+    assert '<div id="fs-hand" class="fs-panel fs-adv" >' in html
+    assert 'id="focus-start-af" class="tw:btn tw:btn-primary" hidden>' in html
+
+
+def test_the_graph_waits_for_an_autofocus_and_details_are_advanced(page):
+    page.link_up()
+    page.config['FOCUSER'] = {'CLASSNAME': 'focuser_x'}
+
+    status, html = page.get()
+
+    assert '<div id="fs-graph-panel" class="fs-adv tw:flex tw:flex-col tw:gap-2" hidden>' in html
+    for marked in ('<svg id="fs-rings" class="fs-adv"', 'id="fs-mode" class="fs-mode fs-muted fs-adv"',
+                   '<div class="fs-cam fs-adv">', 'id="fs-stars-pop" class="fs-panel fs-slider fs-adv"',
+                   'id="fs-pick" class="tw:btn tw:btn-primary tw:btn-block fs-adv"',
+                   'class="fs-panel fs-idle-tools fs-adv"'):
+        assert marked in html, marked
+    # the lens buttons stay in simple mode: outside the graph panel
+    lens_part = html.split('id="fs-graph-panel"', 1)[1]
+    assert lens_part.index('id="fs-clear"') < lens_part.index('id="fs-coarse-in"') < lens_part.index('id="fs-af-btn"')
 
 
 def test_idle_page_keeps_todays_picture_and_score(page):
@@ -178,7 +236,7 @@ def test_new_page_has_the_live_view_and_its_script(page):
                  'Autofocus comes in a later update.', 'Inward/Outward'):
         assert gone not in html, gone  # the lens is capture's now (contract section 5)
     assert 'js/focus_session.js' in html
-    assert 'Start focusing' in html
+    assert '>Start preview</button>' in html
     assert 'Normal pictures pause while you focus.' in html
     assert '>Save focus</button>' in html and '>Cancel</button>' in html
     assert 'End session' not in html  # Cancel replaced it: the only ways out are Save and Cancel

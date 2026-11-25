@@ -767,12 +767,27 @@ def test_autofocus_stop_ends_run(connect, source, link, closers):
     assert not [m for m in page.drain(0.2) if m[0] == 'json' and m[1].get('kind') == 'error']
 
 
-def test_autofocus_needs_stars(connect, source, link, closers):
+def test_autofocus_without_stars_picks_them_first(connect, source, link, closers):
     ctrl, page, lens, clock = _lens_session(connect, source, link, closers)
-    ctrl.handle(page.cid, {'kind': 'autofocus', 'cmd_id': 9})
-    err = page.json('error', pump=ctrl.service)
-    assert err['message'] == controller_mod.MSG_AF_NEEDS_STARS
+    with ctrl._lock:
+        ctrl._plan = controller_mod.PLAN_PREVIEW
+    ctrl.handle(page.cid, {'kind': 'autofocus'})
+    assert page.json('progress', what='pick', pump=ctrl.service)['done'] is False
+    assert ctrl._plan == controller_mod.PLAN_AUTOFOCUS   # the pick runs on into autofocus
+    assert page.json('state', pump=ctrl.service)['plan'] == 'autofocus'
     assert lens.state.position == 0 and not lens.state.moving
+
+
+def test_a_preview_pick_does_not_start_autofocus(connect, source, link, closers):
+    exposure = 0.5
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers, limit=160, exposure=exposure)
+    with ctrl._lock:
+        ctrl._plan = controller_mod.PLAN_PREVIEW
+    _pick_with_lens(ctrl, page, source, lens, clock, exposure)
+    assert ctrl._stars and ctrl._af_auto is None
+    for _ in range(3):
+        ctrl.service()
+    assert ctrl._af is None and not lens.state.moving
 
 
 def test_falls_behind_keeps_newest(connect, make, source):
@@ -827,6 +842,21 @@ def test_tune_runs_at_start_and_settles(connect, make, source):
     assert ctrl.exposure == 0.2
     # stars found: the pick starts on its own
     assert page.json('progress', what='pick', pump=ctrl.service)['done'] is False
+
+
+def test_a_preview_stops_after_the_tune(connect, make, source):
+    cid, page = connect()
+    ctrl = _tuned(make)
+    ctrl.begin(cid, 'preview')
+    assert page.json('state')['plan'] == 'preview'
+    page.json('progress', what='tune')
+    source.frames.put(raw_frame((), exposure=0.1))
+    page.json('progress', what='tune', pump=ctrl.service)
+    source.frames.put(raw_frame(GRID, exposure=0.2))
+    assert page.json('progress', what='tune', pump=ctrl.service)['done'] is True
+    ctrl.service()
+    assert not [m for m in _progress(page) if m['what'] == 'pick']
+    assert ctrl._pick_press is None
 
 
 def test_a_tune_without_stars_does_not_start_a_pick(connect, make, source):

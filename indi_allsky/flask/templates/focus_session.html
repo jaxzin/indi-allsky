@@ -11,6 +11,10 @@
     .fs-muted { color: color-mix(in oklab, var(--color-base-content) 60%, transparent); font-size: 0.85rem; }
     .fs-panel { background: var(--color-base-200); border: 1px solid var(--color-base-300); border-radius: var(--radius-box, 8px); padding: 12px; }
     .fs-toast { position: sticky; top: 8px; z-index: 20; }
+    /* Advanced: the controls and details beyond the picture, the steps, the lens buttons, Save and Cancel */
+    .fs:not(.fs-advanced) .fs-adv { display: none !important; }
+    .fs-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+    .fs-adv-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.9rem; }
 
     /* idle */
     .fs-idle-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
@@ -116,13 +120,20 @@
      data-motor-configured="{{ '1' if motor_configured else '0' }}"
      data-reason="{{ focus_decision.reason }}">
 
+    <div class="fs-top">
+        <a class="tw:link" href="{{ url_for('indi_allsky.focus_view') }}">Back to the Focus page</a>
+        <label class="fs-adv-toggle"><input type="checkbox" id="fs-advanced" class="tw:toggle tw:toggle-sm"> Advanced</label>
+    </div>
+
     <div id="fs-toast" class="fs-toast tw:alert tw:alert-error" role="status" aria-live="polite" hidden></div>
 
     {# ---- idle: no session is running ------------------------------------------------------------------------- #}
     <section id="fs-idle" class="tw:flex tw:flex-col tw:gap-3">
         <div class="fs-panel fs-idle-head">
             {% if can_start %}
-            <button type="button" id="focus-start" class="tw:btn tw:btn-primary">Start focusing</button>
+            <button type="button" id="focus-start" class="tw:btn tw:btn-primary">Start preview</button>
+            {# whether this rig has a motor is capture's word (`state.motor.ok`); motor_configured is the first guess #}
+            <button type="button" id="focus-start-af" class="tw:btn tw:btn-primary" {% if not motor_configured %}hidden{% endif %}>Autofocus</button>
             <span>Normal pictures pause while you focus.</span>
             {% else %}
             <span id="fs-no-session">No focus session is running. An admin can start one.</span>
@@ -131,14 +142,14 @@
         <p id="fs-ended" class="fs-panel" role="status" hidden></p>
         <p id="fs-idle-reason" class="fs-muted" {% if not focus_decision.reason %}hidden{% endif %}>{{ focus_decision.reason }}</p>
 
-        <form id="form_focus" onSubmit="return false;" class="fs-panel fs-idle-tools">
+        <form id="form_focus" onSubmit="return false;" class="fs-panel fs-idle-tools fs-adv">
             <div><label for="REFRESH_SELECT">{{ form_focus.REFRESH_SELECT.label.text }}</label>{{ form_focus.REFRESH_SELECT(class='tw:select tw:select-sm') }}</div>
             <div><label for="ZOOM_SELECT">{{ form_focus.ZOOM_SELECT.label.text }}</label>{{ form_focus.ZOOM_SELECT(class='tw:select tw:select-sm') }}</div>
             <div><label for="X_OFFSET">{{ form_focus.X_OFFSET.label.text }}</label>{{ form_focus.X_OFFSET(class='tw:input tw:input-sm') }}</div>
             <div><label for="Y_OFFSET">{{ form_focus.Y_OFFSET.label.text }}</label>{{ form_focus.Y_OFFSET(class='tw:input tw:input-sm') }}</div>
         </form>
         <div class="fs-panel">
-            <div class="fs-row tw:mb-2">
+            <div class="fs-row tw:mb-2 fs-adv">
                 <span>Score: <b id="focus-score">0.00</b></span>
                 <span>Stars: <b id="focus-stars">0</b></span>
             </div>
@@ -170,7 +181,7 @@
         <div id="fs-pic" class="fs-pic">
             <canvas id="fs-canvas" width="512" height="512" aria-label="Live picture of the focus region"></canvas>
             <div id="fs-pic-wait" class="fs-wait" role="status"><span class="tw:loading tw:loading-spinner tw:loading-md" aria-hidden="true"></span> Starting live video&hellip;</div>
-            <svg id="fs-rings" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" preserveAspectRatio="none" aria-hidden="true"></svg>
+            <svg id="fs-rings" class="fs-adv" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" preserveAspectRatio="none" aria-hidden="true"></svg>
             <button type="button" id="fs-shrink" class="fs-close tw:btn tw:btn-sm tw:btn-circle" aria-label="Close the large picture" hidden>&#x2715;</button>
         </div>
 
@@ -179,7 +190,7 @@
             <div id="fs-sub" class="fs-sub"></div>
             <div id="fs-sub2" class="fs-sub fs-muted"></div>
             {% if can_start %}
-            <div><button type="button" id="fs-stars-chip" class="tw:btn tw:btn-sm tw:btn-outline" aria-expanded="false" hidden>Stars &#x25BE;</button></div>
+            <div class="fs-adv"><button type="button" id="fs-stars-chip" class="tw:btn tw:btn-sm tw:btn-outline" aria-expanded="false" hidden>Stars &#x25BE;</button></div>
             {% endif %}
         </div>
 
@@ -187,9 +198,9 @@
             <span id="fs-stxt" class="fs-stxt">Connecting</span>
             <span class="fs-status-row"><span class="fs-dot"></span><span id="fs-age" class="fs-age"></span></span>
         </div>
-        <div id="fs-mode" class="fs-mode fs-muted"></div>
+        <div id="fs-mode" class="fs-mode fs-muted fs-adv"></div>
 
-        <div class="fs-cam">
+        <div class="fs-cam fs-adv">
             {% if can_start %}
             <div class="fs-row">
                 <button type="button" id="fs-exp-btn" class="tw:btn tw:btn-sm" aria-expanded="false">Exposure &ndash; &#x25BE;</button>
@@ -234,7 +245,7 @@
 
         <div class="fs-rest">
             {% if can_start %}
-            <div id="fs-stars-pop" class="fs-panel fs-slider" hidden>
+            <div id="fs-stars-pop" class="fs-panel fs-slider fs-adv" hidden>
                 <label for="fs-snr">Star brightness &ge; <b id="fs-snr-v">8</b></label>
                 <input type="range" id="fs-snr" class="tw:range tw:range-primary" min="3" max="60" step="1" value="8">
                 <ul id="fs-stars-list" class="fs-stars-list"></ul>
@@ -242,7 +253,7 @@
                     <button type="button" id="fs-repick" class="tw:btn tw:btn-sm">Pick stars again</button>
                 </div>
             </div>
-            <button type="button" id="fs-pick" class="tw:btn tw:btn-primary tw:btn-block">Pick stars</button>
+            <button type="button" id="fs-pick" class="tw:btn tw:btn-primary tw:btn-block fs-adv">Pick stars</button>
             {% endif %}
             <div id="fs-progress" class="fs-sub" role="status"></div>
             {% if can_start %}
@@ -253,10 +264,20 @@
             {% endif %}
 
             {# Whether this session has a motor is capture's word (`state.motor.ok`); motor_configured is the first guess. #}
-            <div id="fs-graph-panel" class="fs-panel tw:flex tw:flex-col tw:gap-2" {% if not motor_configured %}hidden{% endif %}>
-                <div class="fs-ghead"><span id="fs-g-size"></span><span id="fs-g-lens"></span></div>
-                <canvas id="fs-graph" class="fs-graph" role="img" aria-label="Star size against lens position"></canvas>
-                <div id="fs-g-note" class="fs-sub fs-muted" role="status"></div>
+            <div id="fs-lens" class="fs-panel tw:flex tw:flex-col tw:gap-2" {% if not motor_configured %}hidden{% endif %}>
+                {# the graph: Advanced, once an autofocus has started #}
+                <div id="fs-graph-panel" class="fs-adv tw:flex tw:flex-col tw:gap-2" hidden>
+                    <div class="fs-ghead"><span id="fs-g-size"></span><span id="fs-g-lens"></span></div>
+                    <canvas id="fs-graph" class="fs-graph" role="img" aria-label="Star size against lens position"></canvas>
+                    <div id="fs-g-note" class="fs-sub fs-muted" role="status"></div>
+                    {% if can_start %}
+                    <div class="fs-lens-btns">
+                        <button type="button" id="fs-bestfit" class="tw:btn" disabled>Best fit</button>
+                        <button type="button" id="fs-back" class="tw:btn" aria-label="Back to where the lens was" disabled>&#x21A9;&#xFE0E; Back</button>
+                    </div>
+                    <div class="fs-clear-row"><button type="button" id="fs-clear" class="tw:btn tw:btn-link tw:btn-sm">Clear graph</button></div>
+                    {% endif %}
+                </div>
                 {% if can_start %}
                 <div class="fs-nudge" role="group" aria-label="Move the lens">
                     <button type="button" id="fs-coarse-in" class="tw:btn tw:btn-sm" aria-label="Inward, a big step" title="Inward, a big step">&#x25C0;&#x25C0;</button>
@@ -267,13 +288,10 @@
                 <div class="fs-lens-btns">
                     <button type="button" id="fs-af-save" class="tw:btn tw:btn-primary" hidden>Save autofocus results</button>
                     <button type="button" id="fs-af-btn" class="tw:btn tw:btn-primary" disabled><span class="fs-label">Autofocus</span></button>
-                    <button type="button" id="fs-bestfit" class="tw:btn" disabled>Best fit</button>
-                    <button type="button" id="fs-back" class="tw:btn" aria-label="Back to where the lens was" disabled>&#x21A9;&#xFE0E; Back</button>
                 </div>
-                <div class="fs-clear-row"><button type="button" id="fs-clear" class="tw:btn tw:btn-link tw:btn-sm">Clear graph</button></div>
                 {% endif %}
             </div>
-            <div id="fs-hand" class="fs-panel" {% if motor_configured %}hidden{% endif %}>
+            <div id="fs-hand" class="fs-panel fs-adv" {% if motor_configured %}hidden{% endif %}>
                 <canvas id="fs-trace" class="fs-trace" aria-label="The last minute of readings"></canvas>
                 <div id="fs-best" class="fs-sub fs-muted"></div>
             </div>

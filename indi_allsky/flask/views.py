@@ -7545,13 +7545,22 @@ class FocusView(TemplateView):
 
 
     def dispatch_request(self):
+        # today's page, with a link to the live page when this rig can run it (or the reason it cannot)
+        context = self.get_context()
+        self.template_name = 'focus_classic.html'
+        return self.render_template(context)
+
+
+class FocusLiveView(FocusView):
+    page_title = 'Live focus'
+
+    def dispatch_request(self):
         context = self.get_context()
 
-        if context['focus_decision'].page == 'new':
-            self.template_name = 'focus_session.html'
-        else:
-            self.template_name = 'focus_classic.html'
+        if context['focus_decision'].page != 'new':
+            return redirect(url_for('indi_allsky.focus_view'))  # the Focus page says why
 
+        self.template_name = 'focus_session.html'
         return self.render_template(context)
 
 
@@ -14068,6 +14077,7 @@ bp_allsky.add_url_rule('/ajax/settimezone', view_func=AjaxSetTimezoneView.as_vie
 bp_allsky.add_url_rule('/ajax/indiserver', view_func=AjaxIndiServerChangeView.as_view('ajax_indiserver_change_view'))
 
 bp_allsky.add_url_rule('/focus', view_func=FocusView.as_view('focus_view', template_name='focus.html'))
+bp_allsky.add_url_rule('/focus/live', view_func=FocusLiveView.as_view('focus_live_view', template_name='focus_session.html'))
 bp_allsky.add_url_rule('/js/focus', view_func=JsonFocusView.as_view('js_focus_view'))
 bp_allsky.add_url_rule('/ajax/focuscontroller', view_func=AjaxFocusControllerView.as_view('focus_controller_view'))
 

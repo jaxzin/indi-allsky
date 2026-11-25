@@ -300,7 +300,10 @@ def test_session_steps_with_and_without_a_motor():
               ' s({motor: true, stars: true}), s({motor: true, stars: true, afRunning: true}),'
               ' s({motor: true, stars: true, afDone: true, checking: true}),'
               ' s({motor: true, stars: true, checking: true}), s({motor: false, stars: true}),'
-              ' h.sessionSteps({motor: true}).map(x => x.label)]));')
+              ' h.sessionSteps({motor: true}).map(x => x.label),'
+              ' s({motor: true, preview: true, tuning: true}), s({motor: true, preview: true}),'
+              ' s({motor: false, preview: true}), s({motor: true, preview: true, picking: true}),'
+              ' s({motor: true, preview: true, stars: true})]));')
 
     assert got[0] == 'tune:current pick:todo autofocus:todo check:todo'
     assert got[1] == 'tune:done pick:current autofocus:todo check:todo'
@@ -310,12 +313,18 @@ def test_session_steps_with_and_without_a_motor():
     assert got[5] == 'tune:done pick:done autofocus:skipped check:current'
     assert got[6] == 'tune:done pick:done hand:current'
     assert got[7] == ['Tune exposure', 'Pick stars', 'Autofocus', 'Check focus']
+    # a preview stops after the tune; pressing Autofocus picks the stars and the usual steps follow
+    assert got[8] == 'tune:current preview:todo'
+    assert got[9] == 'tune:done preview:current'
+    assert got[10] == 'tune:done preview-hand:current'
+    assert got[11] == 'tune:done pick:current autofocus:todo check:todo'
+    assert got[12] == 'tune:done pick:done autofocus:current check:todo'
 
 
 def test_step_help_says_wait_or_press():
     got = run('console.log(JSON.stringify([h.stepHelp("tune", true), h.stepHelp("pick", true),'
               ' h.stepHelp("pick", false), h.stepHelp("autofocus", false), h.stepHelp("hand", false),'
-              ' h.stepHelp("nope", false)]));')
+              ' h.stepHelp("nope", false), h.stepHelp("preview", false), h.stepHelp("preview-hand", false)]));')
 
     assert got[0].startswith('Wait while the camera finds the exposure')
     assert got[1].startswith('Wait while the stars')
@@ -323,6 +332,8 @@ def test_step_help_says_wait_or_press():
     assert got[3].startswith('Press Autofocus')
     assert got[4].startswith('Turn the focus ring')
     assert got[5] == ''
+    assert 'Press Autofocus' in got[6] and 'arrows' in got[6]
+    assert got[7].startswith('Turn the focus ring') and 'Autofocus' not in got[7]
 
 
 def test_exit_buttons_hide_save_under_the_autofocus_save_and_cancel_shows_its_wait():
@@ -349,11 +360,14 @@ def test_cancel_reasons_say_where_the_lens_is():
 
 def test_start_button_is_busy_until_capture_answers():
     out = run('var f = h.startButton;'
-              ' console.log(JSON.stringify([f(true, false), f(true, true), f(false, false), f(false, true)]));')
-    assert out[0] == {'disabled': False, 'busy': False, 'label': 'Start focusing'}
+              ' console.log(JSON.stringify([f(true, false, false, "Start preview"), f(true, true, true, "Start preview"),'
+              ' f(false, false, false, "Autofocus"), f(false, true, true, "Autofocus"),'
+              ' f(true, true, false, "Autofocus")]));')
+    assert out[0] == {'disabled': False, 'busy': False, 'label': 'Start preview'}
     assert out[1] == {'disabled': True, 'busy': True, 'label': 'Starting\u2026'}
     assert out[2]['disabled'] is True and out[2]['busy'] is False
     assert out[3]['disabled'] is True
+    assert out[4] == {'disabled': True, 'busy': False, 'label': 'Autofocus'}  # the other button waits, still
 
 
 def test_autofocus_label_says_again_after_a_good_run():

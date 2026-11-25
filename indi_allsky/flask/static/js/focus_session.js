@@ -172,8 +172,9 @@
         };
     }
 
-    function startButton(open, starting) {
-        return {disabled: !open || starting, busy: starting, label: starting ? 'Starting\u2026' : 'Start focusing'};
+    // One of the idle page's start buttons. `starting`: a start was sent; `mine`: by this button.
+    function startButton(open, starting, mine, label) {
+        return {disabled: !open || starting, busy: starting && mine, label: starting && mine ? 'Starting\u2026' : label};
     }
 
     function pendingAdd(list, id, kind, btn) {
@@ -458,11 +459,16 @@
 
     // The session's steps across the top (Gitea issue 4). With a motor: Tune, Pick stars, Autofocus, Check; without:
     // Tune, Pick stars, Focus by hand. Check is current after an autofocus that finished, or once the lens moved
-    // after a pick; it never completes (leaving is Save or Cancel).
+    // after a pick; it never completes (leaving is Save or Cancel). A preview is Tune, then Preview, until stars
+    // are picked (Autofocus picks them first).
     function sessionSteps(o) {
         var keys = o.motor ? ['tune', 'pick', 'autofocus', 'check'] : ['tune', 'pick', 'hand'];
         var current;
-        if (!o.stars) {
+        if (o.preview && !o.stars && !o.picking) {
+            var look = o.motor ? 'preview' : 'preview-hand';
+            keys = ['tune', look];
+            current = o.tuning ? 'tune' : look;
+        } else if (!o.stars) {
             current = o.tuning && !o.picking ? 'tune' : 'pick';
         } else if (!o.motor) {
             current = 'hand';
@@ -481,7 +487,7 @@
         });
     }
     var STEP_LABELS = {tune: 'Tune exposure', pick: 'Pick stars', autofocus: 'Autofocus', check: 'Check focus',
-                       hand: 'Focus by hand'};
+                       hand: 'Focus by hand', preview: 'Preview', 'preview-hand': 'Preview'};
 
     // One line under the step bar for the current step only. `busy`: the step is running on its own (a tune, a
     // pick, an autofocus run); otherwise it waits for the reader's button.
@@ -492,7 +498,10 @@
         autofocus: {busy: 'Wait while the lens moves through focus and settles at the sharpest point.',
                     idle: 'Press Autofocus to move the lens through focus and settle at the sharpest point.'},
         check: 'Check that the stars look sharp. Nudge the lens or run Autofocus again if not.',
-        hand: 'Turn the focus ring slowly and watch the star size fall to its lowest.'
+        hand: 'Turn the focus ring slowly and watch the star size fall to its lowest.',
+        preview: 'Move the lens with the arrows and watch the picture until the stars look sharp. Press Autofocus ' +
+            'to let the camera do it.',
+        'preview-hand': 'Turn the focus ring and watch the picture until the stars look sharp.'
     };
     function stepHelp(key, busy) {
         var help = STEP_HELP[key];
@@ -573,7 +582,6 @@
     var SNAP_PX = 6;                // a graph release this near best focus snaps to it (spec 6.6 item 5)
     var GRAPH_POINTS_MAX = 20000;   // the page's cap on graph points, like capture's
     var MSG_SLACK = 'taking up gear slack';
-    var MSG_PICK_FIRST = 'Pick stars first';
     var MSG_NEEDS_STARS = 'Autofocus needs stars';
     var MSG_FIRST = 'Waiting for the first picture';
     var MSG_STALLED = 'No new picture · check the camera';
@@ -588,8 +596,13 @@
     var phone = window.matchMedia('(max-width: 767px)');
 
     var MSG_AF_AGAIN = 'Autofocus again? The lens leaves best focus and the scan starts over.';
-    var MSG_START = 'Start focusing? Sky pictures pause until you save or cancel. Cancel brings the lens back to ' +
+    var MSG_START = 'Start a preview? Sky pictures pause until you save or cancel. Cancel brings the lens back to ' +
         'where it is now.';
+    var MSG_START_AF = 'Start autofocus? Sky pictures pause until you save or cancel. Cancel brings the lens back to ' +
+        'where it is now.';
+    var PLAN_PREVIEW = 'preview';
+    var PLAN_AUTOFOCUS = 'autofocus';
+    var ADVANCED_KEY = 'indi-allsky.focus.advanced';
     var MSG_CANCEL = 'Cancel? The lens goes back to where it was at Start, and the session ends without saving.';
     var MSG_CANCEL_HAND = 'Cancel? The session ends.';
 
@@ -598,7 +611,8 @@
         session: 'idle', controls: false, rig: null,
         mode: null, reading: null, stars: [], minSnr: 8, snrHeld: null, snrTimer: null, picking: false, tuning: false,
         searching: false,
-        starting: false,  // a start was sent and capture has not answered yet
+        starting: false,  // the plan of a start that was sent and capture has not answered yet
+        plan: PLAN_AUTOFOCUS,  // capture's word (`state.plan`): a preview stops after the tune
         cancelling: false,  // Cancel was sent and the session has not ended yet
         drawnFrame: -1, captureTime: null, lastArrival: null, intervals: [], highestCmd: 0,
         // ids start from the clock in seconds, so a new page's first command is above every earlier page's ids
@@ -798,6 +812,9 @@
         if (Object.prototype.hasOwnProperty.call(msg, 'motor')) {
             S.motor = motorInfo(msg.motor);
         }
+        if (msg.plan === PLAN_PREVIEW || msg.plan === PLAN_AUTOFOCUS) {
+            S.plan = msg.plan;
+        }
         if (msg.session === 'active') {
             if (S.session !== 'active' || S.rejoined) {
                 enterLive();
@@ -817,6 +834,7 @@
         renderControls();
         renderWarn();
         renderLens();
+        setStartEnabled();
     }
 
     function onError(msg) {
@@ -1288,8 +1306,8 @@
             setBig(true);
             return;
         }
-        if (!S.controls || !S.stars.length) {
-            return;
+        if (!S.controls || !S.stars.length || !advanced()) {
+            return;  // the rings are Advanced: a tap must not pin a star nobody can see
         }
         var rect = $id('fs-canvas').getBoundingClientRect();
         var wh = pictureSize();
@@ -1743,10 +1761,17 @@
 
     // ---- the right column: header, graph, nudges, buttons ---------------------------------------------------------
 
+    function advanced() {
+        return root.classList.contains('fs-advanced');
+    }
+
     function renderLens() {
         var on = S.session === 'active';
         var motor = S.motor.ok;
-        show($id('fs-graph-panel'), on && motor);
+        // the graph waits for an autofocus (it holds the sweep's samples only); a watcher's panel holds only the graph
+        var started = S.af.running || S.graph.points.length > 0;
+        show($id('fs-lens'), on && motor && (!!$id('fs-af-btn') || (started && advanced())));
+        show($id('fs-graph-panel'), on && motor && started);
         show($id('fs-hand'), on && !motor);
         var reason = $id('fs-motor-reason');
         setText(reason, !motor && S.motor.reason ? S.motor.reason : '');
@@ -1830,8 +1855,10 @@
             setLabel(af, MSG_NEEDS_STARS);
             af.disabled = true;
         } else if (!S.stars.length) {
-            setLabel(af, MSG_PICK_FIRST);
-            af.disabled = true;
+            // capture picks the stars first, and autofocus follows; in an autofocus plan that is already under way
+            setLabel(af, 'Autofocus');
+            af.disabled = !ready || waitMove ||
+                (S.plan !== PLAN_PREVIEW && (S.picking || S.tuning || S.searching));
         } else {
             setLabel(af, autofocusLabel(autofocusSeconds(), saved));
             af.disabled = !ready || S.picking || S.tuning || stopping || waitMove;
@@ -1872,7 +1899,18 @@
             command({kind: 'stop'}, 'stop', 'fs-af-btn', false);
             return;
         }
-        if (!lensOk() || !S.stars.length) {
+        if (!lensOk()) {
+            return;
+        }
+        if (!S.stars.length) {
+            // no cmd_id: capture answers this press with the pick's progress, then the autofocus run's
+            if (!send({kind: 'autofocus'})) {
+                toast(MSG_NOT_CONNECTED);
+                return;
+            }
+            S.plan = PLAN_AUTOFOCUS;
+            S.af.failed = '';
+            renderLens();
             return;
         }
         if (S.af.done && !window.confirm(MSG_AF_AGAIN)) {
@@ -2174,7 +2212,7 @@
         }
         var steps = sessionSteps({
             motor: S.motor.ok, stars: S.stars.length > 0, tuning: S.tuning || S.searching, picking: S.picking,
-            afRunning: S.af.running, afDone: S.af.done, checking: S.checking
+            afRunning: S.af.running, afDone: S.af.done, checking: S.checking, preview: S.plan === PLAN_PREVIEW
         });
         var key = JSON.stringify(steps);
         if (ol.getAttribute('data-key') !== key) {
@@ -2434,19 +2472,70 @@
         show($id('fs-idle-reason'), !!reason);
     }
 
+    var START_BUTTONS = [['focus-start', PLAN_PREVIEW, 'Start preview'], ['focus-start-af', PLAN_AUTOFOCUS, 'Autofocus']];
+
     function setStartEnabled() {
-        var b = $id('focus-start');
-        if (b) {
-            var look = startButton(!!S.ws && S.ws.readyState === WebSocket.OPEN, S.starting);
-            b.disabled = look.disabled;
-            spin(b, look.busy);
-            setLabel(b, look.label);
+        var open = !!S.ws && S.ws.readyState === WebSocket.OPEN;
+        START_BUTTONS.forEach(function (sb) {
+            var b = $id(sb[0]);
+            if (b) {
+                var look = startButton(open, S.starting !== false, S.starting === sb[1], sb[2]);
+                b.disabled = look.disabled;
+                spin(b, look.busy);
+                setLabel(b, look.label);
+            }
+        });
+        show($id('focus-start-af'), S.motor.ok);
+    }
+
+    function startSession(plan) {
+        if (S.starting !== false) {
+            return;
+        }
+        if (!window.confirm(plan === PLAN_PREVIEW ? MSG_START : MSG_START_AF)) {
+            return;
+        }
+        if (!send({kind: 'start', plan: plan})) {
+            toast(MSG_NOT_CONNECTED);
+            return;
+        }
+        S.starting = plan;
+        setStartEnabled();
+    }
+
+    // Advanced shows the controls and details beyond the picture, the steps, the lens buttons, Save and Cancel.
+    // Remembered per browser.
+    function setAdvanced(on, remember) {
+        root.classList.toggle('fs-advanced', on);
+        var box = $id('fs-advanced');
+        if (box) {
+            box.checked = on;
+        }
+        if (remember) {
+            try {
+                window.localStorage.setItem(ADVANCED_KEY, on ? '1' : '0');
+            } catch (e) {
+                // private window or blocked storage: the choice lasts this page only
+            }
+        }
+        renderLens();
+        if (S.session === 'active') {
+            drawRings();
+            drawTrace();
+        }
+    }
+
+    function storedAdvanced() {
+        try {
+            return window.localStorage.getItem(ADVANCED_KEY) === '1';
+        } catch (e) {
+            return false;
         }
     }
 
     // A start is answered by a state (the session, or idle when it failed), an error, or the link closing.
     function startAnswered() {
-        if (S.starting) {
+        if (S.starting !== false) {
             S.starting = false;
             setStartEnabled();
         }
@@ -2498,20 +2587,10 @@
     }
 
     function init() {
-        on('focus-start', 'click', function () {
-            if (S.starting) {
-                return;
-            }
-            if (!window.confirm(MSG_START)) {
-                return;
-            }
-            if (!send({kind: 'start'})) {
-                toast(MSG_NOT_CONNECTED);
-                return;
-            }
-            S.starting = true;
-            setStartEnabled();
-        });
+        on('focus-start', 'click', function () { startSession(PLAN_PREVIEW); });
+        on('focus-start-af', 'click', function () { startSession(PLAN_AUTOFOCUS); });
+        on('fs-advanced', 'change', function () { setAdvanced(this.checked, true); });
+        setAdvanced(storedAdvanced(), false);
         on('fs-save', 'click', function () { send({kind: 'done'}); });
         on('fs-cancel', 'click', function () {
             if (S.cancelling || !window.confirm(lensOk() ? MSG_CANCEL : MSG_CANCEL_HAND)) {

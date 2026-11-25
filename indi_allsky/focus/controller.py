@@ -164,6 +164,10 @@ SATURATION_FRACTION = 0.98    # a raw peak at or above this share of full scale 
 CMD_ID_MAX = 2 ** 32 - 1
 STRETCH_MODES = ('auto', 'manual', 'off')
 
+# a session's plan (the page's start message): run on into autofocus, or stop after the tune
+PLAN_AUTOFOCUS = 'autofocus'
+PLAN_PREVIEW = 'preview'
+
 MSG_CONTROLS = 'Only a page with controls can do that.'
 MSG_NO_SESSION = 'No focus session is running.'
 MSG_UNKNOWN = 'Unknown command.'
@@ -389,6 +393,9 @@ class FocusController(object):
         self._af_gen = 0
         self._af_cmd = None
         self._af_auto = None         # stars_gen of a pick that starts autofocus once stars are measured
+        # the session's plan: 'autofocus' runs on by itself (a tune that finds stars starts the pick, a pick starts
+        # autofocus); 'preview' stops after the tune and leaves the lens to the reader until they press Autofocus
+        self._plan = PLAN_AUTOFOCUS
         self._af_seen = None      # t_end of the newest scan frame applied
         self._af_scan_end = None  # (epoch the scan move ended, deadline for its last frames)
         self._cancel = None  # None | 'stopping' | 'returning': Cancel is putting the lens back to step 0
@@ -419,8 +426,10 @@ class FocusController(object):
 
     # -- life ------------------------------------------------------------------------------------------------------
 
-    def begin(self, by_client: int) -> None:
+    def begin(self, by_client: int, plan: str = PLAN_AUTOFOCUS) -> None:
+        """plan: PLAN_AUTOFOCUS or PLAN_PREVIEW (any other value is PLAN_AUTOFOCUS)."""
         with self._lock:
+            self._plan = PLAN_PREVIEW if plan == PLAN_PREVIEW else PLAN_AUTOFOCUS
             self.rules.start()
             self._pages = set(self.link.clients())
             for cid in self._pages:
@@ -983,6 +992,20 @@ class FocusController(object):
         cmd_id = _cmd_id(msg)
         if not self._lens_ready(cid, 'autofocus', cmd_id):
             return
+        with self._lock:
+            unpicked = not self._stars
+            was_preview = self._plan == PLAN_PREVIEW
+            if unpicked:
+                self._plan = PLAN_AUTOFOCUS  # a tune or pick under way runs on into autofocus
+            picking = self._pick_press is not None
+            searching = self._search_on
+        if unpicked:
+            # from a preview: pick the stars first, and autofocus follows the pick
+            if was_preview:
+                self._send_state()
+            if not picking and not searching:
+                self._begin_pick()
+            return  # the page sends this press without a cmd_id: the pick's progress answers it
         refused = self._start_autofocus(cmd_id)
         if refused is not None:
             self._error(cid, 'autofocus', refused, cmd_id)
@@ -1164,6 +1187,7 @@ class FocusController(object):
                 'idle_warning': None if warning is None else int(math.ceil(warning)),
                 'rig': _rig_dict(self.rig),
                 'motor': dict(self.motor),
+                'plan': self._plan,
             })
 
     def _lens_msg(self, st) -> dict:
@@ -1263,8 +1287,8 @@ class FocusController(object):
             self.link.broadcast_json({'kind': 'progress', 'what': 'pick', 'message': MSG_PICKED.format(len(found)),
                                       'done': True, 'frame': PICK_FRAMES, 'of': PICK_FRAMES,
                                       'candidates': len(found)})
-            if found and self.lens is not None:
-                with self._lock:
+            with self._lock:
+                if found and self.lens is not None and self._plan == PLAN_AUTOFOCUS:
                     self._af_auto = self._stars_gen  # starts once the worker measures these stars
         elif what == 'preview':
             _, cid, reply = request
@@ -1334,7 +1358,8 @@ class FocusController(object):
             if step.done:
                 self._settled(step)
             landed = self._go(step)
-            if landed is not None and landed.done and landed.found and self._active and not self._af_running():
+            if landed is not None and landed.done and landed.found and self._active and not self._af_running() \
+                    and self._plan == PLAN_AUTOFOCUS:
                 self._begin_pick()  # the next step follows on its own: stars to measure
 
     # -- the worker ------------------------------------------------------------------------------------------------
@@ -1734,7 +1759,7 @@ class FocusService(object):
                     self._error(cid, kind, MSG_START_FAILED)
                     continue
                 self.controller = controller
-                controller.begin(cid)
+                controller.begin(cid, msg.get('plan', PLAN_AUTOFOCUS))
                 started = controller.active  # False when the source failed to start
                 self._reap()  # a failed start must not take the rest of this batch
             else:
