@@ -16,6 +16,8 @@ from indi_allsky.focus.controller import FocusService
 from indi_allsky.focus.controller import MSG_OFF_GLARE
 from indi_allsky.focus.exposure_search import ExposureSearch
 from indi_allsky.focus.exposure_search import MSG_NO_STARS
+from indi_allsky.focus.exposure_search import SearchStep
+from indi_allsky.focus.tune import Tune
 from indi_allsky.focus.frame import Stretch
 from indi_allsky.focus.frame import unpack_header
 from indi_allsky.focus.link import LinkClient
@@ -625,7 +627,7 @@ def test_falls_behind_keeps_newest(connect, make, source):
 
 def test_exposure_search_lengthens_until_stars(connect, make, source):
     cid, page = connect()
-    ctrl = make(exposure=1.0, search=ExposureSearch(0.001, 15.0, 1.0))
+    ctrl = make(exposure=1.0, search=lambda e, g, lim: ExposureSearch(0.001, 15.0, e))
     ctrl.begin(cid)
     source.frames.put(raw_frame((), exposure=1.0))
     step = page.json('progress', what='exposure_search', pump=ctrl.service)
@@ -634,6 +636,127 @@ def test_exposure_search_lengthens_until_stars(connect, make, source):
     source.frames.put(raw_frame(GRID, exposure=2.0, t_end=1003.0))
     step = page.json('progress', what='exposure_search', pump=ctrl.service)
     assert step['done'] is True and step['message'] == 'Found 16 stars at 2 s.'
+
+
+def _tuned(make, gains=(None,), exposures=(0.1, 0.2)):
+    return make(exposure=1.0, search=lambda e, g, lim: Tune(list(exposures), list(gains)))
+
+
+def _progress(page):
+    return [m[1] for m in page.drain(0.1) if m[0] == 'json' and m[1].get('kind') == 'progress']
+
+
+def test_tune_runs_at_start_and_settles(connect, make, source):
+    cid, page = connect()
+    ctrl = _tuned(make)
+    ctrl.begin(cid)
+    assert source.calls[0] == ('start', None, 0.1, 100.0)  # the first point: no restart for it
+    assert page.json('progress', what='tune')['message'] == 'Tuning: 1 of 2 · 0.1 s'
+    source.frames.put(raw_frame((), exposure=0.1))
+    step = page.json('progress', what='tune', pump=ctrl.service)
+    assert step['message'] == 'Tuning: 2 of 2 · 0.2 s' and step['done'] is False
+    assert ('set_camera', 0.2, 100.0) in source.calls
+    source.frames.put(raw_frame(GRID, exposure=0.2))
+    step = page.json('progress', what='tune', pump=ctrl.service)
+    assert step == {'kind': 'progress', 'what': 'tune', 'message': 'Tuned: 0.2 s · 16 stars.', 'done': True}
+    assert ctrl.exposure == 0.2
+
+
+def test_tune_skips_frames_of_the_wrong_point(connect, make, source):
+    cid, page = connect()
+    ctrl = _tuned(make)
+    ctrl.begin(cid)
+    page.json('progress', what='tune')
+    source.frames.put(raw_frame((), exposure=1.0))                 # the old exposure
+    reading(page, 1, ctrl)
+    source.frames.put(raw_frame((), exposure=0.1, t_end=1000.05))  # begun before the tune moved the camera
+    reading(page, 2, ctrl)
+    assert not _progress(page)
+
+
+def test_set_camera_stops_a_tune(connect, make, source):
+    cid, page = connect()
+    ctrl = _tuned(make)
+    ctrl.begin(cid)
+    page.json('progress', what='tune')
+    ctrl.handle(cid, {'kind': 'set_camera', 'exposure': 0.5, 'gain': 100.0})
+    stop = page.json('progress', what='tune')
+    assert stop['done'] is True and stop['message'] == 'Tune stopped: your settings are kept.'
+    source.frames.put(raw_frame((), exposure=0.1))
+    reading(page, 1, ctrl)
+    assert not _progress(page)
+    assert ctrl.exposure == 0.5
+
+
+def test_pick_waits_for_the_tune(connect, make, source):
+    cid, page = connect()
+    ctrl = _tuned(make)
+    ctrl.begin(cid)
+    ctrl.handle(cid, {'kind': 'pick_stars'})
+    assert page.json('error')['message'] == 'Wait for the tune to finish.'
+
+
+def test_tune_command_runs_it_again_and_drops_the_old_one(connect, make, source):
+    cid, page = connect()
+    ctrl = _tuned(make, gains=(150, 300))
+    ctrl.begin(cid)
+    page.json('progress', what='tune')
+    old_gen = ctrl._search_gen
+    ctrl.handle(cid, {'kind': 'set_camera', 'exposure': 0.5, 'gain': 100.0})
+    ctrl.handle(cid, {'kind': 'tune'})
+    assert ctrl._search_gen == old_gen + 1
+    assert source.calls[-1] == ('set_camera', 0.1, 150.0)
+    ctrl._post(('search', old_gen, SearchStep(9.0, False, 'stale', 300.0)))
+    ctrl.service()
+    assert (ctrl.exposure, ctrl.gain) == (0.1, 150.0)  # the old generation's step was dropped
+
+
+def test_tune_after_a_pick_runs_to_the_end(connect, make, source, epoch):
+    cid, page = connect()
+    page.cid = cid
+    ctrl = _tuned(make)
+    ctrl.begin(cid)
+    page.json('progress', what='tune')  # the start-up tune
+    ctrl.handle(cid, {'kind': 'set_camera', 'exposure': 2.0, 'gain': 100.0})
+    assert page.json('progress', what='tune')['done'] is True  # stopped
+    assert run_pick(ctrl, page, source, epoch)['stars']
+    epoch.t = 2000.0
+    ctrl.handle(cid, {'kind': 'tune'})
+    assert page.json('progress', what='tune')['message'] == 'Tuning: 1 of 2 · 0.1 s'
+    source.frames.put(raw_frame(GRID, exposure=0.1, t_end=2000.5))
+    assert page.json('progress', what='tune', pump=ctrl.service)['message'] == 'Tuning: 2 of 2 · 0.2 s'
+    source.frames.put(raw_frame(GRID, exposure=0.2, t_end=2001.0))
+    assert page.json('progress', what='tune', pump=ctrl.service)['done'] is True
+    assert ctrl.exposure == 0.1  # 16 stars at both: the shorter wins
+
+
+def test_moving_the_region_starts_the_tune_again(connect, make, source):
+    cid, page = connect()
+    ctrl = _tuned(make)
+    ctrl.begin(cid)
+    page.json('progress', what='tune')
+    source.frames.put(raw_frame((), exposure=0.1))
+    page.json('progress', what='tune', pump=ctrl.service)  # on to point 2
+    gen = ctrl._search_gen
+    ctrl.handle(cid, {'kind': 'set_region', 'roi': [0, 0, 64, 64]})
+    assert ctrl._search_gen == gen + 1
+    assert page.json('progress', what='tune')['message'] == 'Tuning: 1 of 2 · 0.1 s'
+    assert ctrl.exposure == 0.1
+
+
+def test_a_watcher_cannot_tune(connect, make, source):
+    cid, page = connect()
+    ctrl = _tuned(make)
+    ctrl.begin(cid)
+    wid, watcher = connect(controls=False)
+    ctrl.handle(wid, {'kind': 'tune'})
+    assert watcher.json('error')['message'] == 'Only a page with controls can do that.'
+
+
+def test_tune_without_a_search_is_unknown(session):
+    ctrl, page = session
+    ctrl.handle(page.cid, {'kind': 'tune'})
+    assert page.json('error')['message'] == 'Unknown command.'
 
 
 def test_done_ends_and_stops_source(session, source):

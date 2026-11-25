@@ -50,6 +50,9 @@ Messages from a page (`kind` and fields):
                                     the picture's levels, for every page; measuring never sees them. manual needs
                                     black and white as shares of full scale (0..1, white > black); auto with
                                     relevel: true levels again from the next frame
+    tune                            run the exposure search again (the video rig's tune ladder, amendment 13);
+                                    `error` while a pick runs. set_camera stops a running one; pick_stars is
+                                    refused while a tune runs
 cmd_id is an int in 0..2**32-1.
 
 Messages to a page:
@@ -65,7 +68,8 @@ Messages to a page:
     measure   measure (sent when the measure switches)
     stars     stars [{id, x, y, snr1, state: kept | weak | saturated | dropped | pinned}], min_snr
               (precedence: pinned, dropped, saturated, then kept or weak by snr1)
-    progress  what ('pick' | 'exposure_search' | 'region'), message, done; pick also: frame, of, candidates.
+    progress  what ('pick' | 'exposure_search' | 'tune' | 'region'), message, done; pick also: frame, of,
+              candidates. 'tune' and 'exposure_search': the session's search, from the start or a tune command
               'region': the session moved the first region off a clipped light source (`off_glare`), once
     stretch   mode ('auto' | 'manual' | 'off'), black, white (shares of full scale; null until Auto has levelled)
     preview   jpeg (base64), width, height (the whole sensor, px), jpeg_width, jpeg_height
@@ -94,7 +98,6 @@ import numpy as np
 from indi_allsky import constants
 from indi_allsky.focus.exposure_search import FOUND_STARS
 from indi_allsky.focus.exposure_search import MSG_NO_STARS
-from indi_allsky.focus.exposure_search import ExposureSearch
 from indi_allsky.focus.exposure_search import brightness
 from indi_allsky.focus.frame import Stretch
 from indi_allsky.focus.frame import draw_clock
@@ -118,6 +121,7 @@ from indi_allsky.focus.rigs import RigDecision
 from indi_allsky.focus.session import CommandLedger
 from indi_allsky.focus.session import SessionRules
 from indi_allsky.focus.sources import normalise_bayer
+from indi_allsky.focus.tune import count_stars
 
 
 logger = logging.getLogger('indi_allsky')
@@ -144,6 +148,8 @@ MSG_UNKNOWN = 'Unknown command.'
 MSG_COMMAND_FAILED = 'That did not work. The focus session goes on.'
 MSG_INVALID = 'Not a valid {0}.'
 MSG_PICK_BUSY = 'Wait for the star pick to finish.'
+MSG_SEARCH_BUSY = 'Wait for the tune to finish.'
+MSG_SEARCH_STOPPED = 'Tune stopped: your settings are kept.'
 MSG_PICK_WAIT = 'Picking stars: waiting for a new picture'
 MSG_PICKING = 'Picking stars: frame {0:d} of {1:d} · {2:d} found so far'
 MSG_PICK_NONE = 'No stars found to pick. Try a longer exposure.'
@@ -271,7 +277,8 @@ class FocusController(object):
 
     def __init__(self, source, link, clock, rig: RigDecision, motor_configured: bool, *,
                  epoch: Callable[[], float] = time.time, exposure: float = 1.0, gain: float = 0.0, roi=None,
-                 search: Optional[ExposureSearch] = None, saved_camera: Optional[dict] = None,
+                 search: Optional[Callable[[float, float, dict], object]] = None,
+                 saved_camera: Optional[dict] = None,
                  exposure_min: Optional[float] = None, exposure_max: Optional[float] = None,
                  gain_min: Optional[float] = None, gain_max: Optional[float] = None,
                  sensor: Optional[tuple[int, int]] = None):
@@ -280,7 +287,10 @@ class FocusController(object):
         limits are then None and set_camera leaves the gain as it is.
 
         sensor: (width, height) in px. With it and a `roi`, the first frame is checked for a clipped light source
-        (the moon) and the region moves off it (`off_glare`)."""
+        (the moon) and the region moves off it (`off_glare`).
+
+        search: makes the session's exposure search, called as search(exposure, gain, limits) at the start, on a
+        `tune` command, and when the region moves while one runs. It returns an `ExposureSearch` or a `Tune`."""
         self.source = source
         can_set_gain = getattr(source, 'can_set_gain', None)
         self._gain_settable = bool(can_set_gain()) if callable(can_set_gain) else True
@@ -309,8 +319,11 @@ class FocusController(object):
         self._region_since = None  # epoch of the last region change
         self._pick_gen = 0
         self._pick_press = None   # epoch of the Pick stars press while a pick runs
-        self._search = search
-        self._search_on = search is not None
+        self._search_factory = search
+        self._search = None          # the running (or last) search; the worker steps it, this thread replaces it
+        self._search_on = False
+        self._search_gen = 0
+        self._search_since = None    # epoch of its last camera change: a frame begun before it is not its point
         self._stretch_mode = 'auto'
         self._stretch_levels = None  # (black, white) as shares of full scale: Auto's latest or the Manual choice
         self._stretch_gen = 0        # a new generation makes Auto level again from the next frame
@@ -338,6 +351,8 @@ class FocusController(object):
         self._seen_stretch_gen = 0
         self._measure = None
         self._pending_measure = (None, 0)
+        self._seen_search_gen = 0
+        self._searcher = None
         self._search_done = False
         self._last_format = (None, 65535.0)
         self._sensor = tuple(sensor) if sensor is not None else None
@@ -357,6 +372,11 @@ class FocusController(object):
                 self.rules.page_connected(cid)
             self._active = True
         logger.info('Focus session started by page %d', by_client)
+        first = self._new_search()
+        if first is not None:  # the source starts at the search's first point: no restart for it
+            self.exposure = float(first.exposure)
+            if first.gain is not None:
+                self.gain = float(first.gain)
         if not self._source_call('start', self.source.start, self.roi, self.exposure, self.gain):
             return
         self._stop.clear()
@@ -365,6 +385,38 @@ class FocusController(object):
         self._send_state()
         self.link.broadcast_json(self._mode_msg())
         self.link.broadcast_json(self._stretch_msg())
+        if first is not None:
+            self._search_progress(first)
+
+    def _new_search(self):
+        """Make a new search and make it the running one. Returns its first step: None when it starts where the
+        camera already is (or there is no search)."""
+        if self._search_factory is None:
+            return None
+        search = self._search_factory(self.exposure, self.gain, dict(self.limits))
+        with self._lock:
+            self._search = search
+            self._search_gen += 1
+            self._search_on = True
+            self._search_since = self._epoch()
+        return search.first()
+
+    def _search_progress(self, step):
+        self.link.broadcast_json({'kind': 'progress', 'what': self._search.kind, 'message': step.message,
+                                  'done': step.done})
+
+    def _move_to(self, step) -> bool:
+        """Put the camera on a search step's exposure and gain. False when the source failed (the session ends)."""
+        gain = self.gain if step.gain is None or not self._gain_settable else float(step.gain)
+        if step.exposure is None or (math.isclose(step.exposure, self.exposure) and math.isclose(gain, self.gain)):
+            return True
+        if not self._source_call('set the exposure', self.source.set_camera, step.exposure, gain):
+            return False
+        self.exposure, self.gain = float(step.exposure), gain
+        with self._lock:
+            self._search_since = self._epoch()
+        self.link.broadcast_json(self._mode_msg())
+        return True
 
     def end(self, reason: str) -> None:
         with self._lock:
@@ -509,12 +561,16 @@ class FocusController(object):
                 busy = True
             else:
                 busy = False
+                stopped = self._search_on  # the sliders override a running search
                 self._search_on = False
                 if cmd_id is not None:
                     self.ledger.begin(cmd_id)
         if busy:
             self._error(cid, 'set_camera', MSG_PICK_BUSY, cmd_id)
             return
+        if stopped:
+            self.link.broadcast_json({'kind': 'progress', 'what': self._search.kind, 'message': MSG_SEARCH_STOPPED,
+                                      'done': True})
         if not self._source_call('set the exposure', self.source.set_camera, exposure, gain):
             return
         self.exposure, self.gain = exposure, gain
@@ -551,6 +607,28 @@ class FocusController(object):
                                       'done': True, 'frame': 0, 'of': PICK_FRAMES, 'candidates': 0})
         self.link.broadcast_json(self._stars_msg())
         self.link.broadcast_json(self._mode_msg())
+        with self._lock:
+            searching = self._search_on
+        if searching:  # its points so far were of the old region: start it again
+            self._restart_search()
+
+    def _cmd_tune(self, cid, msg):
+        if self._search_factory is None:
+            self._error(cid, 'tune', MSG_UNKNOWN)
+            return
+        with self._lock:
+            busy = self._pick_press is not None
+        if busy:
+            self._error(cid, 'tune', MSG_PICK_BUSY)
+            return
+        self._restart_search()
+
+    def _restart_search(self):
+        first = self._new_search()
+        if first is None:
+            return
+        if self._move_to(first):
+            self._search_progress(first)
 
     def _cmd_preview(self, cid, msg):
         if self._preview_thread is not None and self._preview_thread.is_alive():
@@ -607,9 +685,16 @@ class FocusController(object):
 
     def _cmd_pick_stars(self, cid, msg):
         with self._lock:
-            self._pick_gen += 1
-            self._pick_press = self._epoch()
-            self._search_on = False
+            # stopping a tune would leave the camera on whichever ladder point it had reached; the stills search
+            # only ever lengthens toward stars, so a pick just ends it there
+            searching = self._search_on and self._search.kind == 'tune'
+            if not searching:
+                self._pick_gen += 1
+                self._pick_press = self._epoch()
+                self._search_on = False
+        if searching:
+            self._error(cid, 'pick_stars', MSG_SEARCH_BUSY)
+            return
         self.link.broadcast_json({'kind': 'progress', 'what': 'pick', 'message': MSG_PICK_WAIT,
                                   'done': False, 'frame': 0, 'of': PICK_FRAMES, 'candidates': 0})
 
@@ -791,19 +876,16 @@ class FocusController(object):
                 self._stretch_levels = levels
             self.link.broadcast_json(self._stretch_msg())
         elif what == 'search':
-            step = request[1]
+            _, gen, step = request
             with self._lock:
-                if not self._search_on:
-                    return
+                if gen != self._search_gen or not self._search_on:
+                    return  # stopped by the sliders, or a newer search is on its way
                 if step.done:
                     self._search_on = False
-            if step.exposure is not None and not math.isclose(step.exposure, self.exposure):
-                if not self._source_call('set the exposure', self.source.set_camera, step.exposure, self.gain):
-                    return
-                self.exposure = float(step.exposure)
-                self.link.broadcast_json(self._mode_msg())
-            self.link.broadcast_json({'kind': 'progress', 'what': 'exposure_search', 'message': step.message,
-                                      'done': step.done})
+            if step.done and hasattr(self._search, 'table'):
+                logger.info('Focus: tune ladder (%s)\n%s', step.message, self._search.table())
+            if self._move_to(step):
+                self._search_progress(step)
 
     # -- the worker ------------------------------------------------------------------------------------------------
 
@@ -846,6 +928,9 @@ class FocusController(object):
                 'pick_gen': self._pick_gen,
                 'pick_press': self._pick_press,
                 'search_on': self._search_on,
+                'search_gen': self._search_gen,
+                'search': self._search,
+                'search_since': self._search_since,
                 'stretch_mode': self._stretch_mode,
                 'stretch_levels': self._stretch_levels,
                 'stretch_gen': self._stretch_gen,
@@ -869,7 +954,8 @@ class FocusController(object):
             self._frame_key = key
             self._hot = None
             self._stretch = None
-            self._stretch_phase = 'linear'
+            # while a search runs every point is a new key: level at once, or the picture stays dark throughout
+            self._stretch_phase = 'pending' if snap['search_on'] else 'linear'
 
         step = 2 if bayer else 1
         if self._hot is None:
@@ -940,11 +1026,8 @@ class FocusController(object):
                 self._post(('off_glare', roi, new))
                 moving = True  # the search waits for the new region's frames
         self._step_pick(snap, frame, gray, fixed, clip, sigma, exposure_start)
-        if (not moving and self._search is not None and snap['search_on'] and not self._search_done and not picked
-                and self._pick is None and math.isclose(frame.exposure, self._search.exposure)):
-            s = self._search.step(count, level)
-            self._search_done = s.done
-            self._post(('search', s))
+        if not moving:
+            self._step_search(snap, frame, gray, fixed, clip, sigma, count, level, exposure_start)
 
         # -- preview -------------------------------------------------------------------------------------------------
         img = preview(gray, self._display_stretch(snap, gray, clip, full_scale))  # a new uint8 image: the clock never touches what was measured
@@ -1055,6 +1138,33 @@ class FocusController(object):
                      for c, s, k in zip(p.cands, p.snrs, p.peaks)]
             self._post(('stars', p.gen, found))
             self._pick = None
+
+    def _step_search(self, snap, frame, gray, fixed, clip, sigma, count, level, exposure_start):
+        """One search point per frame: a frame taken at the point's exposure and gain, begun after the camera
+        moved there. The tune counts the stars a pick would keep; the stills search, the pick's candidates."""
+        if snap['search_gen'] != self._seen_search_gen:
+            self._seen_search_gen = snap['search_gen']
+            self._searcher = snap['search']
+            self._search_done = False
+        s = self._searcher
+        # picked stars do not stop it: a tune pressed after a pick works like moving the sliders, and the stars are
+        # followed by position whatever the exposure
+        if s is None or not snap['search_on'] or self._search_done or self._pick is not None:
+            return
+        since = snap['search_since']
+        if since is not None and exposure_start < since:
+            return
+        if not math.isclose(frame.exposure, s.exposure):
+            return
+        if s.gain is not None and self._gain_settable and not math.isclose(frame.gain, s.gain):
+            return
+        if s.kind == 'tune':
+            count = count_stars(gray, fixed, clip, sigma)
+        elif count is None:  # stars are picked, so the reading did not count candidates
+            count = len(pick(gray, clip=clip))
+        step = s.step(count, level, frame.t_end)
+        self._search_done = step.done
+        self._post(('search', snap['search_gen'], step))
 
     @staticmethod
     def _grade_frame(p, gray, fixed, clip, sigma):

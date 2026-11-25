@@ -26,6 +26,7 @@ class SearchStep:
     exposure: float | None  # the exposure to use next; on done, the one the search settled on
     done: bool
     message: str
+    gain: float | None = None  # the gain to use with it; None: keep the gain (this search never changes it)
 
 
 def brightness(gray: np.ndarray, full_scale: float) -> str:
@@ -51,6 +52,9 @@ def default_ceiling(ccd_exposure_max: float | None) -> float:
 
 class ExposureSearch(object):
 
+    kind = 'exposure_search'
+    gain = None  # never changes the gain
+
     def __init__(self, shortest: float, ceiling: float, start: float) -> None:
         # doubling 0 stays 0, so a search from 0 (or below, or NaN) would never finish: floor them
         self.shortest = float(shortest) if float(shortest) > 0 else SHORTEST_FLOOR_S
@@ -62,7 +66,11 @@ class ExposureSearch(object):
         self._final = SearchStep(self.exposure, True, message)
         return self._final
 
-    def step(self, star_count: int, level: str) -> SearchStep:
+    def first(self) -> None:
+        """The step that starts the search: none, it starts at the exposure the session already has."""
+        return None
+
+    def step(self, star_count: int, level: str, t: float | None = None) -> SearchStep:
         if self._final is not None:
             return self._final
 

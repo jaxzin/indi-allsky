@@ -163,7 +163,7 @@ def test_new_page_has_the_live_view_and_its_script(page):
     for element in ('fs-idle', 'fs-live', 'fs-canvas', 'fs-rings', 'fs-age', 'fs-stxt', 'fs-value', 'fs-sub',
                     'fs-pick', 'fs-stars-pop', 'fs-snr', 'fs-exp', 'fs-gain', 'fs-apply', 'fs-region-btn',
                     'fs-region', 'fs-warn', 'fs-keep-going', 'fs-done', 'focus-start', 'FOCUS_CCW', 'FOCUS_CW',
-                    'STEP_DEGREES', 'fs-toast', 'fs-ended'):
+                    'STEP_DEGREES', 'fs-toast', 'fs-ended', 'fs-tune'):
         assert 'id="{0:s}"'.format(element) in html, element
     assert 'data-motor-url="/indi-allsky/ajax/focuscontroller"' in html  # the same POST as today's page
     assert 'js/focus_session.js' in html
@@ -195,7 +195,7 @@ def test_watchers_get_no_controls(page):
         assert 'No focus session is running. An admin can start one.' in html
         for element in ('focus-start', 'fs-done', 'fs-next', 'fs-pick', 'fs-keep-going', 'fs-apply', 'fs-region',
                         'fs-exp-btn', 'fs-region-btn', 'fs-snr', 'fs-stars-chip', 'FOCUS_CCW', 'FOCUS_CW',
-                        'STEP_DEGREES', 'fs-stretch-btn', 'fs-stretch-pop', 'fs-relevel', 'fs-black', 'fs-white'):
+                        'STEP_DEGREES', 'fs-stretch-btn', 'fs-stretch-pop', 'fs-relevel', 'fs-black', 'fs-white', 'fs-tune'):
             assert 'id="{0:s}"'.format(element) not in html, element
         assert 'js/focus_session.js' in html  # they still watch
 

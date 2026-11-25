@@ -30,6 +30,9 @@ from indi_allsky.focus.controller import StartRefused
 from indi_allsky.focus.exposure_search import SHORTEST_FLOOR_S
 from indi_allsky.focus.exposure_search import ExposureSearch
 from indi_allsky.focus.exposure_search import default_ceiling
+from indi_allsky.focus.tune import Tune
+from indi_allsky.focus.tune import ladder_exposures
+from indi_allsky.focus.tune import ladder_gains
 from indi_allsky.focus.indi_stream import IndiStreamSource
 from indi_allsky.focus.indi_stream import MissingProperty
 from indi_allsky.focus.indi_stream import has_video
@@ -117,6 +120,20 @@ def default_region(width: int, height: int):
     return x - x % 2, y - y % 2, size, size
 
 
+def _tune_ladder(shortest, ceiling):
+    """Video: the tune ladder (amendment 13), across the gain span the controller can set."""
+    def make(exposure, gain, limits):
+        return Tune(ladder_exposures(shortest, ceiling), ladder_gains(limits['gain_min'], limits['gain_max'], gain))
+    return make
+
+
+def _stills_search(shortest, ceiling):
+    """Stills: the doubling search from where the camera is (spec 6.2); a ladder of stills would take minutes."""
+    def make(exposure, gain, limits):
+        return ExposureSearch(shortest, ceiling, exposure)
+    return make
+
+
 class FocusGlue(object):
 
     def __init__(self, camera, link, *, camera_interface: str, device_name: str, ccd_info: dict, cfa,
@@ -196,7 +213,7 @@ class FocusGlue(object):
             return FocusController(
                 source, self.link, SessionClock(), rig, False,
                 epoch=self._epoch, exposure=start, gain=float(self._gain()), roi=roi,
-                search=ExposureSearch(shortest, ceiling, start),
+                search=_tune_ladder(shortest, ceiling) if rig.picture == 'video' else _stills_search(shortest, ceiling),
                 # the same sources capture checks its own settings against (capture.py: CCD_EXPOSURE, GAIN_INFO)
                 exposure_min=driver_shortest if driver_shortest is not None and driver_shortest > 0 else None,
                 exposure_max=ceiling,

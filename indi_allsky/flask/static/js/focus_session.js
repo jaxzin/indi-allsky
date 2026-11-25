@@ -353,7 +353,7 @@
     var S = {
         ws: null, retry: 0, retryTimer: null, rejoined: false,
         session: 'idle', controls: false, rig: null,
-        mode: null, reading: null, stars: [], minSnr: 8, snrHeld: null, snrTimer: null, picking: false,
+        mode: null, reading: null, stars: [], minSnr: 8, snrHeld: null, snrTimer: null, picking: false, tuning: false,
         drawnFrame: -1, captureTime: null, lastArrival: null, intervals: [], highestCmd: 0,
         // ids start from the clock in seconds, so a new page's first command is above every earlier page's ids
         // (capture marks pictures with the highest id that took effect, from any page)
@@ -445,6 +445,7 @@
                 // preview, a pick's progress); the rejoined page starts clean
                 S.pending = [];
                 S.picking = false;
+                S.tuning = false;
                 closeRegion();
                 renderStarsUi();
                 if (S.session === 'active') {
@@ -891,8 +892,10 @@
         setText($id('fs-progress'), typeof msg.message === 'string' ? msg.message : '');
         if (msg.what === 'pick') {
             S.picking = msg.done !== true;
-            renderStarsUi();
+        } else if (msg.what === 'tune') {
+            S.tuning = msg.done !== true;
         }
+        renderStarsUi();
     }
 
     // keep -> drop -> pin -> keep (amendment 9: tap to drop, tap again to pin)
@@ -916,8 +919,11 @@
         show($id('fs-stars-chip'), c && S.stars.length > 0);
         show($id('fs-next'), c && S.stars.length > 0);
         if ($id('fs-pick')) {
-            $id('fs-pick').disabled = S.picking;
-            $id('fs-repick').disabled = S.picking;
+            $id('fs-pick').disabled = S.picking || S.tuning;
+            $id('fs-repick').disabled = S.picking || S.tuning;
+        }
+        if ($id('fs-tune')) {
+            $id('fs-tune').disabled = S.picking || S.tuning;
         }
         if (!c || !S.stars.length) {
             show($id('fs-stars-pop'), false);
@@ -1379,6 +1385,7 @@
         S.reading = null;
         S.stars = [];
         S.picking = false;
+        S.tuning = false;
         S.lastKeep = 0;
         traceReset(null);
         setText($id('fs-progress'), '');
@@ -1512,6 +1519,7 @@
             on('fs-stretch-' + m, 'click', function () { chooseStretch(m); });
         });
         on('fs-relevel', 'click', function () { send({kind: 'set_stretch', mode: 'auto', relevel: true}); });
+        on('fs-tune', 'click', function () { send({kind: 'tune'}); });
         on('fs-black', 'input', function () { onLevelInput('black'); });
         on('fs-white', 'input', function () { onLevelInput('white'); });
         on('fs-region-btn', 'click', openRegion);

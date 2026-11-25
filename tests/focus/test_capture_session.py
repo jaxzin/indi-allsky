@@ -417,7 +417,10 @@ def test_test_camera_streams_frames(fake_pyindi):
 
 def test_ceiling_is_the_configured_exposure_max_not_the_drivers(rig):
     start_session(rig)  # the driver allows 3600 s; the config says 5 s
-    assert rig.worker.focus.controller._search.ceiling == 5.0
+    ctrl = rig.worker.focus.controller
+    assert ctrl.limits['exposure_max'] == 5.0
+    assert ctrl._search.kind == 'tune'  # a video rig tunes; its ladder (up to 1.6 s) is inside the ceiling
+    assert max(p.exposure for p in ctrl._search.points) == 1.6
     rig.worker.focus.stop('done')
 
 
