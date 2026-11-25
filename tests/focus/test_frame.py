@@ -153,10 +153,26 @@ def test_clock_draws_on_colour_image_in_place():
     assert (img == 0).any()
 
 
+def _offset(t):
+    z = t.astimezone().strftime('%z')
+    return z[:3] + ':' + z[3:]
+
+
 def test_clock_text_is_local_time_like_the_overlay():
     local = datetime.datetime.fromtimestamp(1700000000.5)
-    assert frame.clock_text(1700000000.5) == local.strftime('%Y-%m-%dT%H:%M:%S') + '.500'
     assert frame.clock_text(1700000000.5, '%Y.%m.%d %H:%M:%S') == local.strftime('%Y.%m.%d %H:%M:%S') + '.500'
+
+
+def test_iso_clock_carries_the_utc_offset():
+    local = datetime.datetime.fromtimestamp(1700000000.5)
+    assert frame.clock_text(1700000000.5) == local.strftime('%Y-%m-%dT%H:%M:%S') + '.500' + _offset(local)
+
+
+def test_milliseconds_go_before_an_offset_in_the_overlay_format():
+    local = datetime.datetime.fromtimestamp(1700000000.5)
+    z = local.astimezone().strftime('%z')
+    assert frame.clock_text(1700000000.5, '%H:%M:%S%z') == local.strftime('%H:%M:%S') + '.500' + z
+    assert frame.clock_text(1700000000.5, '%H:%M:%S %:z') == local.strftime('%H:%M:%S') + '.500 ' + _offset(local)
 
 
 def test_clock_text_adds_milliseconds_only_after_seconds():

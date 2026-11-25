@@ -132,7 +132,7 @@ _FONT = cv2.FONT_HERSHEY_SIMPLEX
 CLOCK_FRACTION = 40      # the clock's glyphs are the picture's height over this ...
 CLOCK_MIN_HEIGHT = 8     # ... and never fewer rows than this, so a small region's clock stays readable
 _CLOCK_CHARS = '0123456789:.# '
-ISO_CLOCK_FORMAT = '%Y-%m-%dT%H:%M:%S'
+ISO_CLOCK_FORMAT = '%Y-%m-%dT%H:%M:%S%:z'   # %:z is the offset as +HH:MM (clock_text fills it on any Python)
 _TIMESTAMP_FIELD = re.compile(r'\{timestamp:([^{}]+)\}')
 
 
@@ -153,12 +153,15 @@ def clock_format(label_system: str, template: str) -> str:
 
 def clock_text(capture_time: float, fmt: str = ISO_CLOCK_FORMAT) -> str:
     """Local time, like the timestamp the overlay prints on the sky pictures (image.py: datetime.fromtimestamp), in
-    `fmt`. A format that ends in seconds gets milliseconds after them, so the stamp shows the frames' pace."""
-    t = datetime.datetime.fromtimestamp(capture_time)
-    text = t.strftime(fmt)
-    if fmt.endswith('%S'):
-        text += '.{0:03d}'.format(t.microsecond // 1000)
-    return text
+    `fmt`, with the local UTC offset for %z and %:z. Milliseconds follow the format's last %S, so the stamp shows
+    the frames' pace."""
+    t = datetime.datetime.fromtimestamp(capture_time).astimezone()  # aware: %z is empty on a naive time
+    offset = t.strftime('%z')
+    fmt = fmt.replace('%:z', offset[:3] + ':' + offset[3:])     # strftime knows %:z only from Python 3.12
+    i = fmt.rfind('%S')
+    if i < 0 or (i > 0 and fmt[i - 1] == '%'):
+        return t.strftime(fmt)
+    return '{0:s}.{1:03d}{2:s}'.format(t.strftime(fmt[:i + 2]), t.microsecond // 1000, t.strftime(fmt[i + 2:]))
 
 
 @functools.lru_cache(maxsize=16)
