@@ -45,7 +45,13 @@ Messages from a page (`kind` and fields):
     pick_stars                      stack 3 frames begun after the press, pick, grade
     star        id, state: keep | drop | pin        pin is exclusive
     min_snr     value               clamped to 3..60
-    moved       cmd_id              a page-driven motor move finished; frames begun 0.5 s later carry its id
+    move_to     target, cmd_id?     move the lens to `target` steps (clamped to what it can reach); frames begun
+                                    Lens.SETTLE_S after the move ends carry cmd_id
+    nudge       steps, cmd_id?      move by signed steps (positive outward)
+    back        cmd_id?             return to where the lens last rested (after Autofocus: where it started)
+    stop                            stop a move, or a running Autofocus; the lens stays where it is
+    autofocus   cmd_id?             scan, fit and park (amendment 8: one method); needs picked stars
+    clear_graph                     empty the graph's points and fit; answered with `graph`
     set_stretch mode: auto | manual | off, black?, white?, relevel?
                                     the picture's levels, for every page; measuring never sees them. manual needs
                                     black and white as shares of full scale (0..1, white > black); auto with
@@ -57,7 +63,11 @@ cmd_id is an int in 0..2**32-1.
 
 Messages to a page:
     state     session ('active' | 'idle'), controls, pages, idle_warning (s or null), rig {page, picture, reason};
-              active: motor; idle: driver_has_video, idle_reason (the last session's end reason or null)
+              active: motor {configured, ok, reason}; idle: driver_has_video, idle_reason (the last session's end
+              reason or null)
+    lens      every LensState field, cmd_id (of the move, or null), reachable [lo, hi], fine, coarse (steps)
+    graph     measure, points [[x, star_id, size]...] (star_id null for contrast), fit (as `fit`, or null)
+    fit       c, a, k, P, band [lo, hi], n, stars, ok, message; or null when cleared
     pong      t (server epoch s), id (echoed)
     mode      picture, reason, exposure, gain, roi ([x, y, w, h] or null)
     reading   frame, cmd_id, capture_time, exposure, gain, width, height (gray px; the JPEG is half size),
@@ -65,11 +75,12 @@ Messages to a page:
               size (median of the used stars, px, or null), stars_used, contrast (or null),
               rings [{id, x, y, size, snr, state}] (size and snr null when the star was not found; state as in
               `stars`, but `saturated` only when this frame clipped the star), message (or null)
+              x (the lens position the frame's points sit at, or null), points ([[x, star_id, size]...] or [])
     measure   measure (sent when the measure switches)
     stars     stars [{id, x, y, snr1, state: kept | weak | saturated | dropped | pinned}], min_snr
               (precedence: pinned, dropped, saturated, then kept or weak by snr1)
-    progress  what ('pick' | 'exposure_search' | 'tune' | 'region'), message, done; pick also: frame, of,
-              candidates. 'tune' and 'exposure_search': the session's search, from the start or a tune command
+    progress  what ('pick' | 'exposure_search' | 'tune' | 'region' | 'autofocus'), message, done; pick also:
+              frame, of, candidates; autofocus also: stage, stages, estimate_s, columns. 'tune' and 'exposure_search': the session's search, from the start or a tune command
               'region': the session moved the first region off a clipped light source (`off_glare`), once
     stretch   mode ('auto' | 'manual' | 'off'), black, white (shares of full scale; null until Auto has levelled)
     preview   jpeg (base64), width, height (the whole sensor, px), jpeg_width, jpeg_height
@@ -86,6 +97,7 @@ import math
 import queue
 import statistics
 import threading
+from collections import deque
 import time
 import traceback
 from dataclasses import dataclass
@@ -96,14 +108,18 @@ import cv2
 import numpy as np
 
 from indi_allsky import constants
+from indi_allsky.focus.autofocus import STAGES
+from indi_allsky.focus.autofocus import Autofocus
 from indi_allsky.focus.exposure_search import FOUND_STARS
 from indi_allsky.focus.exposure_search import MSG_NO_STARS
 from indi_allsky.focus.exposure_search import brightness
+from indi_allsky.focus.fit import fit_curve
 from indi_allsky.focus.frame import Stretch
 from indi_allsky.focus.frame import draw_clock
 from indi_allsky.focus.frame import encode_jpeg
 from indi_allsky.focus.frame import pack_frame
 from indi_allsky.focus.frame import preview
+from indi_allsky.focus.lens import Lens
 from indi_allsky.focus.measure import DEFAULT_MIN_SNR
 from indi_allsky.focus.measure import MEASURE_BOX
 from indi_allsky.focus.measure import Candidate
@@ -135,7 +151,10 @@ MEASURE_SWITCH_FRAMES = 5     # a new measure must win this many frames in a row
 PICK_FRAMES = 3
 GRADE_SECONDS = 4.0           # grade over about 4 s of single frames (amendment 9), and at least 3
 GRADE_MIN_FRAMES = 3
-MOVE_SETTLE_S = 0.5
+MAX_POINTS = 20000            # graph points kept, oldest dropped (contract §5)
+FINE_DEGREES = 6              # nudge sizes before a fit (spec 6.6 item 2)
+COARSE_DEGREES = 24
+AF_TAIL_S = 2.0               # after the scan, wait this long (plus two exposures) for its last frames
 MIN_SNR_RANGE = (3.0, 60.0)
 MAX_EXPOSURE_S = 3600.0
 PREVIEW_MAX_PX = 1024
@@ -167,6 +186,13 @@ MSG_SATURATED = 'The picked stars are saturated. Try a shorter exposure.'
 MSG_EXPOSURE_RANGE = 'That exposure is outside what this camera can take. The camera was not changed.'
 MSG_GAIN_RANGE = 'That gain is outside what this camera can take. The camera was not changed.'
 MSG_START_FAILED = 'The focus session could not start.'
+MSG_NO_MOTOR = 'No focus motor is set up.'
+MSG_LENS_BUSY = 'Wait for the lens to stop.'
+MSG_AF_NEEDS_STARS = 'Autofocus needs stars.'
+MSG_AF_BUSY = 'Autofocus is running. Press Stop first.'
+MSG_AF_STOPPED = 'Autofocus stopped. Back returns the lens to where it was.'
+MSG_AF_SHORT = 'The lens stopped short. Autofocus stopped.'
+MSG_NO_BACK = 'There is no earlier position to go back to.'
 MSG_MISSING_PROPERTY = ('The camera driver has no {0}, which a focus session needs. '
                         'The session did not start and the camera was not changed.')
 
@@ -277,7 +303,8 @@ class _Pick(object):
 
 class FocusController(object):
 
-    def __init__(self, source, link, clock, rig: RigDecision, motor_configured: bool, *,
+    def __init__(self, source, link, clock, rig: RigDecision, lens: Optional[Lens], *,
+                 motor_reason: Optional[str] = None,
                  epoch: Callable[[], float] = time.time, exposure: float = 1.0, gain: float = 0.0, roi=None,
                  search: Optional[Callable[[float, float, dict], object]] = None,
                  saved_camera: Optional[dict] = None,
@@ -292,7 +319,11 @@ class FocusController(object):
         (the moon) and the region moves off it (`off_glare`).
 
         search: makes the session's exposure search, called as search(exposure, gain, limits) at the start, on a
-        `tune` command, and when the region moves while one runs. It returns an `ExposureSearch` or a `Tune`."""
+        `tune` command, and when the region moves while one runs. It returns an `ExposureSearch` or a `Tune`.
+
+        lens: the session's `Lens` (its clock must be `epoch`, the clock frames are stamped with), or None when there
+        is no focus motor. motor_reason: why a configured motor could not be used (None when it works or none is
+        configured). The lens's on_change must call `on_lens_change`."""
         self.source = source
         can_set_gain = getattr(source, 'can_set_gain', None)
         self._gain_settable = bool(can_set_gain()) if callable(can_set_gain) else True
@@ -302,7 +333,9 @@ class FocusController(object):
                        'gain_min': gain_min, 'gain_max': gain_max}
         self.link = link
         self.rig = rig
-        self.motor_configured = bool(motor_configured)
+        self.lens = lens if lens else None
+        self.motor = {'configured': self.lens is not None or motor_reason is not None, 'ok': self.lens is not None,
+                      'reason': motor_reason}
         self.exposure = float(exposure)
         self.gain = float(gain)
         self.roi = tuple(roi) if roi is not None else None
@@ -329,6 +362,10 @@ class FocusController(object):
         self._stretch_mode = 'auto'
         self._stretch_levels = None  # (black, white) as shares of full scale: Auto's latest or the Manual choice
         self._stretch_gen = 0        # a new generation makes Auto level again from the next frame
+        self._points = deque(maxlen=MAX_POINTS)  # graph points [x, star_id, size] (star_id None for contrast)
+        self._fit = None             # the graph's fit message body, or None
+        self._lens_cmd = None        # cmd_id of the page's running lens move
+        self._af_feed = None         # (gen, scan start epoch) while the autofocus scan takes frames
 
         self._active = False
         self._ended = False
@@ -339,6 +376,14 @@ class FocusController(object):
         self._thread = None
         self._preview_thread = None
         self._restarts = 0        # source restarts by set_region (under _lock)
+        self._lens_events = queue.Queue()
+
+        # autofocus: owning thread only (the worker sees _af_feed, the fit thread posts its result)
+        self._af = None
+        self._af_gen = 0
+        self._af_cmd = None
+        self._af_seen = None      # t_end of the newest scan frame applied
+        self._af_scan_end = None  # (epoch the scan move ended, deadline for its last frames)
 
         # worker-only state
         self._frame_no = 0
@@ -387,6 +432,9 @@ class FocusController(object):
         self._send_state()
         self.link.broadcast_json(self._mode_msg())
         self.link.broadcast_json(self._stretch_msg())
+        if self.lens is not None:
+            self.link.broadcast_json(self._lens_msg(self.lens.state))
+        self.link.broadcast_json(self._graph_msg())
         if first is not None:
             self._search_progress(first)
 
@@ -481,6 +529,10 @@ class FocusController(object):
             self.end_reason = reason
         logger.info('Focus session ended: %s', reason)
         self._stop.set()
+        if self.lens is not None:
+            self.lens.stop()  # the session's on_end closes it
+        if self._af is not None:
+            self._af.finish(MSG_AF_STOPPED)
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(JOIN_TIMEOUT_S)
             if self._thread.is_alive():
@@ -525,6 +577,11 @@ class FocusController(object):
             self.link.send_json(cid, self._stars_msg())
             if self._measure is not None:
                 self.link.send_json(cid, {'kind': 'measure', 'measure': self._measure})
+            if self.lens is not None:
+                self.link.send_json(cid, self._lens_msg(self.lens.state))
+            self.link.send_json(cid, self._graph_msg())
+            if self._af is not None and not self._af.done:
+                self.link.send_json(cid, self._af_progress())
 
         while True:
             try:
@@ -534,6 +591,9 @@ class FocusController(object):
             if not self._active:
                 return
             self._apply(request)
+        if not self._active:
+            return
+        self._service_lens()
         if not self._active:
             return
 
@@ -594,6 +654,8 @@ class FocusController(object):
         self.end('done')
 
     def _cmd_set_camera(self, cid, msg):
+        if self._af_busy(cid, 'set_camera', msg):
+            return
         exposure = _num(msg.get('exposure'), 'exposure', 0.0, MAX_EXPOSURE_S, low_open=True)
         gain = _num(msg.get('gain'), 'gain', 0.0)
         if not self._gain_settable:
@@ -636,6 +698,8 @@ class FocusController(object):
         self.link.broadcast_json(self._mode_msg())  # on a refusal, the sliders go back
 
     def _cmd_set_region(self, cid, msg):
+        if cid is not None and self._af_busy(cid, 'set_region', msg):
+            return
         roi = _roi(msg.get('roi'))
         cmd_id = _cmd_id(msg)
         with self._lock:
@@ -669,6 +733,8 @@ class FocusController(object):
             self._restart_search()
 
     def _cmd_tune(self, cid, msg):
+        if self._af_busy(cid, 'tune', msg):
+            return
         if self._search_factory is None:
             self._error(cid, 'tune', MSG_UNKNOWN)
             return
@@ -738,6 +804,8 @@ class FocusController(object):
         }
 
     def _cmd_pick_stars(self, cid, msg):
+        if self._af_busy(cid, 'pick_stars', msg):
+            return
         with self._lock:
             # stopping a tune would leave the camera on whichever ladder point it had reached; the stills search
             # only ever lengthens toward stars, so a pick just ends it there
@@ -793,13 +861,206 @@ class FocusController(object):
             self._stretch_mode = mode
         self.link.broadcast_json(self._stretch_msg())
 
-    def _cmd_moved(self, cid, msg):
-        cmd_id = _cmd_id(msg)
-        if cmd_id is None:
-            raise _Invalid('command id')
+    # -- the lens and autofocus -----------------------------------------------------------------------------------
+
+    def on_lens_change(self, state) -> None:
+        """The lens's on_change: any thread. service() sends it on."""
+        self._lens_events.put(state)
+
+    def _af_running(self) -> bool:
+        return self._af is not None and not self._af.done
+
+    def _af_busy(self, cid, command, msg) -> bool:
+        """Refuse a command that would spoil a running autofocus."""
+        if not self._af_running():
+            return False
+        self._error(cid, command, MSG_AF_BUSY, _echo_id(msg))
+        return True
+
+    def _lens_ready(self, cid, command, cmd_id) -> bool:
+        if self.lens is None:
+            self._error(cid, command, MSG_NO_MOTOR, cmd_id)
+            return False
+        if self._af_running():
+            self._error(cid, command, MSG_AF_BUSY, cmd_id)
+            return False
+        if self.lens.state.moving:
+            self._error(cid, command, MSG_LENS_BUSY, cmd_id)
+            return False
+        return True
+
+    def _page_move(self, cid, command, cmd_id, go) -> None:
+        """Run one page-driven lens move. Frames begun Lens.SETTLE_S after it ends carry cmd_id."""
+        if not self._lens_ready(cid, command, cmd_id):
+            return
         with self._lock:
-            self.ledger.begin(cmd_id)
-            self.ledger.done(cmd_id, MOVE_SETTLE_S)
+            if cmd_id is not None:
+                self.ledger.begin(cmd_id)
+            self._lens_cmd = cmd_id
+        if not go():
+            with self._lock:
+                self._lens_cmd = None
+                if cmd_id is not None:
+                    self.ledger.done(cmd_id, 0.0)
+            self._error(cid, command, MSG_NO_BACK if command == 'back' else MSG_LENS_BUSY, cmd_id)
+
+    def _cmd_move_to(self, cid, msg):
+        target = int(round(_num(msg.get('target'), 'target')))
+        self._page_move(cid, 'move_to', _cmd_id(msg), lambda: self.lens.move_to(target))
+
+    def _cmd_nudge(self, cid, msg):
+        steps = _num(msg.get('steps'), 'steps')
+        if steps != int(steps):
+            raise _Invalid('steps')
+        self._page_move(cid, 'nudge', _cmd_id(msg), lambda: self.lens.nudge(int(steps)))
+
+    def _cmd_back(self, cid, msg):
+        self._page_move(cid, 'back', _cmd_id(msg), lambda: self.lens.back())
+
+    def _cmd_stop(self, cid, msg):
+        if self.lens is None:
+            self._error(cid, 'stop', MSG_NO_MOTOR)
+            return
+        self.lens.stop()
+        if self._af_running():
+            self._af_end(MSG_AF_STOPPED, back=False)
+
+    def _cmd_clear_graph(self, cid, msg):
+        with self._lock:
+            self._points.clear()
+            self._fit = None
+        self.link.broadcast_json(self._graph_msg())
+
+    def _cmd_autofocus(self, cid, msg):
+        cmd_id = _cmd_id(msg)
+        if not self._lens_ready(cid, 'autofocus', cmd_id):
+            return
+        with self._lock:
+            picking = self._pick_press is not None
+            searching = self._search_on
+            picked = bool(self._stars)
+        if picking:
+            self._error(cid, 'autofocus', MSG_PICK_BUSY, cmd_id)
+            return
+        if searching:
+            self._error(cid, 'autofocus', MSG_SEARCH_BUSY, cmd_id)
+            return
+        if not picked or self._measure != 'stars':
+            self._error(cid, 'autofocus', MSG_AF_NEEDS_STARS, cmd_id)
+            return
+        st = self.lens.state
+        af = Autofocus(here=st.position, reachable=self.lens.reachable(), limit=st.limit, exposure=self.exposure,
+                       speed=st.speed)
+        if not self.lens.move_to(af.start):
+            self._error(cid, 'autofocus', MSG_LENS_BUSY, cmd_id)
+            return
+        self.lens.set_previous(af.here)
+        self._af = af
+        self._af_gen += 1
+        self._af_cmd = cmd_id
+        self._af_seen = None
+        self._af_scan_end = None
+        with self._lock:
+            if cmd_id is not None:
+                self.ledger.begin(cmd_id)
+        logger.info('Focus: autofocus from %d, scan %d..%d at %.1f steps/s', af.here, af.start, af.end, af.max_rate)
+        self.link.broadcast_json(self._af_progress())
+
+    def _service_lens(self) -> None:
+        """On the owning thread: send the lens's news, settle a page move, and step a running autofocus."""
+        if self.lens is None:
+            return
+        latest = None
+        for latest in _drain_items(self._lens_events):
+            pass
+        if latest is not None:
+            self.link.broadcast_json(self._lens_msg(latest))
+            with self._lock:
+                cmd_id = self._lens_cmd
+                settled = cmd_id is not None and not latest.moving and not self.lens.state.moving
+                if settled:
+                    self._lens_cmd = None
+                    self.ledger.done(cmd_id, Lens.SETTLE_S)
+        self._step_af()
+
+    def _step_af(self) -> None:
+        af = self._af
+        if af is None or af.done or af.stage == 'fit':
+            return
+        st = self.lens.state
+        if st.moving:
+            return
+        if st.error:
+            self._af_end(st.error, back=False)  # a failed motor is not asked to move again
+            return
+        if af.stage == 'start':
+            if st.position != af.start:
+                self._af_end(MSG_AF_SHORT, back=True)
+                return
+            af.begin_scan()
+            with self._lock:
+                self._af_feed = (self._af_gen, self._epoch())
+            if not self._af_move(af.end, scan=True, max_rate=af.max_rate):
+                return
+        elif af.stage == 'scan':
+            if self._af_scan_end is None:
+                if st.position != af.end:
+                    self._af_end(MSG_AF_SHORT, back=True)
+                    return
+                now = self._epoch()
+                self._af_scan_end = (now, now + 2.0 * self.exposure + AF_TAIL_S)
+            ended, deadline = self._af_scan_end
+            if (self._af_seen is None or self._af_seen <= ended) and self._epoch() < deadline:
+                return  # the scan's last frames are still on their way
+            with self._lock:
+                self._af_feed = None
+            message = af.begin_fit()
+            if message is not None:
+                self._af_end(message, back=True)
+                return
+            gen = self._af_gen
+            threading.Thread(target=self._fit_job, args=(gen, af.samples(), (af.start, af.end),
+                                                         self.lens.reachable()),
+                             name='focus-fit', daemon=True).start()
+        elif af.stage == 'park':
+            if st.position != af.park_target():
+                self._af_end(MSG_AF_SHORT, back=False)
+                return
+            self._af_end(None, back=False)
+            return
+        self.link.broadcast_json(self._af_progress())
+
+    def _af_move(self, target, **kw) -> bool:
+        if self.lens.move_to(target, **kw):
+            self.lens.set_previous(self._af.here)  # Back returns to where autofocus began
+            return True
+        self._af_end(MSG_LENS_BUSY, back=False)
+        return False
+
+    def _fit_job(self, gen, samples, span, limit):
+        """On the focus-fit thread: the fit takes seconds on a Pi, so it stays off the owning thread."""
+        try:
+            fit = fit_curve(samples, span=span, limit=limit)
+        except Exception:
+            logger.exception('Focus: the autofocus fit failed')
+            fit = None
+        self._post(('af_fit', gen, fit))
+
+    def _af_end(self, message, back: bool) -> None:
+        """Finish the autofocus: parked (message None), failed, or stopped. back: return the lens to its start."""
+        af = self._af
+        af.finish(message)
+        with self._lock:
+            self._af_feed = None
+            if self._af_cmd is not None:
+                self.ledger.done(self._af_cmd, Lens.SETTLE_S)
+        if back and self.lens.move_to(af.here):
+            self.lens.set_previous(af.here)
+        if message is None:
+            logger.info('Focus: autofocus parked at %d (best focus %.1f)', self.lens.state.position, af.fit.c)
+        else:
+            logger.info('Focus: autofocus ended: %s', message)
+        self.link.broadcast_json(self._af_progress())
 
     # -- messages --------------------------------------------------------------------------------------------------
 
@@ -826,8 +1087,35 @@ class FocusController(object):
                 'pages': pages,
                 'idle_warning': None if warning is None else int(math.ceil(warning)),
                 'rig': _rig_dict(self.rig),
-                'motor': self.motor_configured,
+                'motor': dict(self.motor),
             })
+
+    def _lens_msg(self, st) -> dict:
+        msg = dataclasses.asdict(st)
+        with self._lock:
+            fit = self._fit
+            cmd_id = self._lens_cmd
+        spt = st.steps_per_turn
+        if fit is not None and fit['ok']:
+            band = fit['band'][1] - fit['band'][0]
+            fine, coarse = max(1, int(round(band / 4.0))), max(1, int(round(band)))
+        else:
+            fine = max(1, int(round(FINE_DEGREES * spt / 360.0)))
+            coarse = max(1, int(round(COARSE_DEGREES * spt / 360.0)))
+        msg.update(kind='lens', cmd_id=cmd_id, reachable=list(self.lens.reachable()), fine=fine, coarse=coarse)
+        return msg
+
+    def _graph_msg(self) -> dict:
+        with self._lock:
+            return {'kind': 'graph', 'measure': self._measure, 'points': [list(p) for p in self._points],
+                    'fit': dict(self._fit) if self._fit is not None else None}
+
+    def _af_progress(self) -> dict:
+        af = self._af
+        st = self.lens.state
+        return {'kind': 'progress', 'what': 'autofocus', 'stage': af.stage, 'stages': list(STAGES),
+                'message': af.words, 'done': af.done, 'estimate_s': af.estimate_s(st.position, st.slack),
+                'columns': af.columns()}
 
     def _mode_msg(self):
         return {
@@ -929,6 +1217,36 @@ class FocusController(object):
                     return  # Manual or Off since, or a newer Re-level is on its way
                 self._stretch_levels = levels
             self.link.broadcast_json(self._stretch_msg())
+        elif what == 'af_frame':
+            _, gen, t_end, x, rows = request
+            af = self._af
+            if gen != self._af_gen or af is None or af.stage != 'scan':
+                return
+            self._af_seen = t_end if self._af_seen is None else max(self._af_seen, t_end)
+            if x is not None and rows:
+                af.add_frame(x, rows)
+        elif what == 'af_fit':
+            _, gen, fit = request
+            af = self._af
+            if gen != self._af_gen or af is None or af.stage != 'fit':
+                return  # stopped meanwhile
+            body = _fit_dict(fit)
+            with self._lock:
+                self._fit = body
+            if body is not None:
+                self.link.broadcast_json(dict(body, kind='fit'))
+            else:
+                self.link.broadcast_json(self._graph_msg())  # no curve: the graph says fit null
+            if self.lens is not None:
+                self.link.broadcast_json(self._lens_msg(self.lens.state))  # the nudge sizes follow the band
+            message = af.begin_park(fit)
+            if message is not None:
+                self._af_end(message, back=True)
+                return
+            if self._af_move(af.park_target()):
+                self.link.broadcast_json(self._af_progress())
+        elif what == 'graph':
+            self.link.broadcast_json(self._graph_msg())
         elif what == 'search':
             _, gen, step = request
             with self._lock:
@@ -986,6 +1304,7 @@ class FocusController(object):
                 'stretch_levels': self._stretch_levels,
                 'stretch_gen': self._stretch_gen,
                 'cmd_id': self.ledger.effective_before(exposure_start),
+                'af_feed': self._af_feed,
             }
 
     def _process(self, frame, n):
@@ -1029,12 +1348,14 @@ class FocusController(object):
         rings = []
         size = None
         used = 0
+        star_sizes = []
         if picked:
             got = self._tracker.update(gray, sigma)
             positions = self._tracker.positions
             pinned = [sid for sid, _, _, state in snap['stars'] if state == 'pinned']
             use = set(pinned) if pinned else {sid for sid, _, _, state in snap['stars'] if state == 'kept'}
             sizes = []
+            star_sizes = []
             clipped = False
             for i, (sid, _, _, state) in enumerate(snap['stars']):
                 m = got.get(i)
@@ -1046,6 +1367,7 @@ class FocusController(object):
                     clipped = True
                 elif m is not None and sid in use and math.isfinite(m.size):
                     sizes.append(m.size)
+                    star_sizes.append((sid, float(m.size)))
             used = len(sizes)
             size = _f(statistics.median(sizes)) if sizes else None
             candidate = 'stars'
@@ -1066,6 +1388,26 @@ class FocusController(object):
             message = MSG_OVER if level == 'over' else MSG_NO_STARS
         else:
             message = None
+
+        # -- where the lens was, and the graph's points (contract §5) ---------------------------------------------
+        x, points = None, []
+        if self.lens is not None:
+            still = self.lens.still_between(exposure_start, frame.t_end)
+            if still or self.lens.inside_move(exposure_start, frame.t_end):
+                x = self.lens.position_at(capture_time)
+            if x is not None:
+                x = float(x)
+                if measure == 'stars':
+                    points = [[x, sid, sz] for sid, sz in star_sizes]
+                elif measure == 'contrast' and still and contrast is not None:
+                    points = [[x, None, contrast]]
+            if points:
+                with self._lock:
+                    self._points.extend(points)
+            feed = snap['af_feed']
+            if feed is not None and exposure_start >= feed[1]:
+                self._post(('af_frame', feed[0], frame.t_end, x if measure == 'stars' else None,
+                            [(sid, sz) for _, sid, sz in points] if measure == 'stars' else []))
 
         # -- picking and the exposure search ---------------------------------------------------------------------------
         moving = False
@@ -1101,6 +1443,8 @@ class FocusController(object):
             'contrast': contrast,
             'rings': rings,
             'message': message,
+            'x': x,
+            'points': points,
         })
 
     def _display_stretch(self, snap, gray, clip, full_scale) -> Stretch:
@@ -1145,7 +1489,11 @@ class FocusController(object):
                 self._measure = candidate
                 self._pending_measure = (None, 0)
         if changed:
+            with self._lock:
+                self._points.clear()
+                self._fit = None
             self.link.broadcast_json({'kind': 'measure', 'measure': self._measure})
+            self._post(('graph',))
         return self._measure
 
     def _step_pick(self, snap, frame, gray, fixed, clip, sigma, exposure_start):
@@ -1223,6 +1571,21 @@ class FocusController(object):
             m = measure_star(gray, c.x, c.y, sigma)
             snrs.append(max(float(m.snr), 0.0) if m is not None and math.isfinite(m.snr) else 0.0)
             peaks.append(_peak(fixed, c.x, c.y) / clip)  # >= 1 when clipped
+
+
+def _fit_dict(fit) -> Optional[dict]:
+    if fit is None:
+        return None
+    return {'c': fit.c, 'a': fit.a, 'k': fit.k, 'P': fit.P, 'band': [fit.band[0], fit.band[1]], 'n': fit.n,
+            'stars': fit.stars, 'ok': fit.ok, 'message': fit.message}
+
+
+def _drain_items(q):
+    while True:
+        try:
+            yield q.get_nowait()
+        except queue.Empty:
+            return
 
 
 def _drain(q):

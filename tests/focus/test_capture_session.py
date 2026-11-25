@@ -11,9 +11,11 @@ import pytest
 
 from indi_allsky import constants
 from indi_allsky.focus.capture_session import FocusGlue
+from indi_allsky.focus.capture_session import MSG_MOTOR_OPEN
 from indi_allsky.focus.capture_session import open_link
 from indi_allsky.focus.capture_session import state_path_for
 from indi_allsky.focus.controller import MSG_MISSING_PROPERTY
+from indi_allsky.focus.controller import MSG_NO_MOTOR
 from indi_allsky.focus.controller import focus_sleep
 from indi_allsky.focus.controller import focus_wait_turn
 from indi_allsky.focus.controller import run_session_pass
@@ -22,6 +24,8 @@ from indi_allsky.focus.link import LinkServer
 from tests.focus.test_controller import Page
 from tests.focus.test_controller import wait_for
 from tests.focus.test_indi_stream import FakeClient
+from tests.focus.test_lens import FakeClock as LensClock
+from tests.focus.test_lens import FakeDriver
 
 
 CCD_INFO = {
@@ -71,6 +75,10 @@ class Camera(FakeClient):
 
 @pytest.fixture
 def rig(sock_path, closers):
+    return _make_rig(sock_path, closers)
+
+
+def _make_rig(sock_path, closers, **glue_kw):
     link = LinkServer(sock_path)
     link.start()
     closers.append(link)
@@ -85,6 +93,7 @@ def rig(sock_path, closers):
         reconfigure=lambda: reconfigured.append(True),
         exposure_max=5.0,
         notify=lambda key, message: notices.append((key, message)),
+        **glue_kw,
     )
     worker = SimpleNamespace(focus=glue.service, _shutdown=False, _miscDb=FakeMiscDb())
 
@@ -605,3 +614,49 @@ def test_a_second_session_keeps_the_settings_the_first_could_not_put_back(rig):
     rig.worker.focus.stop('done')
     assert rig.camera.numbers['STREAMING_EXPOSURE']['STREAMING_EXPOSURE_VALUE'][0] == 2.0  # the original value
     assert not os.path.exists(rig.state_path)
+
+
+class _Driver(FakeDriver):
+    def __init__(self):
+        super().__init__(LensClock())
+        self.deinits = 0
+
+    def deinit(self):
+        self.deinits += 1
+
+
+def test_a_focus_motor_opens_with_the_session_and_closes_with_it(sock_path, closers):
+    drivers = []
+
+    def opener():
+        drivers.append(_Driver())
+        return drivers[-1]
+
+    r = _make_rig(sock_path, closers, open_focuser=opener, travel_limit_degrees=360.0, slack_degrees=30.0)
+    page = start_session(r)
+    state = page.json('state', session='active', pump=lambda: run_session_pass(r.worker))
+    assert state['motor'] == {'configured': True, 'ok': True, 'reason': None}
+    lens = page.json('lens', pump=lambda: run_session_pass(r.worker))
+    assert lens['limit'] == 512 and lens['slack'] == round(30 * 512 / 360)
+    r.worker.focus.stop('done')
+    assert len(drivers) == 1 and drivers[0].deinits == 1
+
+
+def test_a_focus_motor_that_will_not_open_leaves_focus_by_hand(sock_path, closers):
+    def opener():
+        raise OSError('no I2C device')
+
+    r = _make_rig(sock_path, closers, open_focuser=opener)
+    page = start_session(r)
+    state = page.json('state', session='active', pump=lambda: run_session_pass(r.worker))
+    assert state['motor'] == {'configured': True, 'ok': False, 'reason': MSG_MOTOR_OPEN}
+    page.client.send({'kind': 'nudge', 'steps': 5, 'cmd_id': 1})
+    err = page.json('error', pump=lambda: run_session_pass(r.worker))
+    assert err['message'] == MSG_NO_MOTOR
+    r.worker.focus.stop('done')
+
+
+def test_no_focus_motor_configured(rig):
+    page = start_session(rig)
+    assert page.json('state', session='active', pump=lambda: run_session_pass(rig.worker))['motor'] == {'configured': False, 'ok': False, 'reason': None}
+    rig.worker.focus.stop('done')

@@ -44,6 +44,7 @@ from indi_allsky.focus.indi_stream import restore_state
 from indi_allsky.focus.indi_stream import save_state
 from indi_allsky.focus.indi_stream import write_state
 from indi_allsky.focus.link import LinkError
+from indi_allsky.focus.lens import Lens
 from indi_allsky.focus.link import LinkServer
 from indi_allsky.focus.session import SessionClock
 from indi_allsky.focus.sources import StillsSource
@@ -55,6 +56,8 @@ logger = logging.getLogger('indi_allsky')
 STATE_SUFFIX = '.state.json'
 VIDEO_START_EXPOSURE_S = 0.1
 VIDEO_REGION_PX = 1024       # the first region: a centred square, at most this size
+
+MSG_MOTOR_OPEN = 'The focus motor could not be opened. Focus by hand.'
 
 
 def state_path_for(address: str) -> str:
@@ -140,10 +143,15 @@ class FocusGlue(object):
                  gain: Callable[[], float], state_path: str, reconfigure: Callable[[], None],
                  exposure_max: Optional[float] = None,
                  notify: Optional[Callable[[str, str], None]] = None,
-                 epoch: Callable[[], float] = time.time):
+                 epoch: Callable[[], float] = time.time,
+                 open_focuser: Optional[Callable[[], object]] = None,
+                 travel_limit_degrees: float = 360.0, slack_degrees: float = 30.0):
         """exposure_max: config CCD_EXPOSURE_MAX, the longest exposure the session may pick (at most 15 s).
         notify(key, message): raises an indi-allsky notification; called when a required camera property could not
-        be put back."""
+        be put back.
+        open_focuser: opens the configured focus motor's driver (None: no motor is configured). It is opened at each
+        session start and deinit at its end; when it fails to open, the session runs without lens controls.
+        travel_limit_degrees, slack_degrees: config FOCUSER TRAVEL_LIMIT_DEGREES and SLACK_DEGREES."""
         self.camera = camera
         self.link = link
         self.ccd_info = ccd_info or {}
@@ -154,6 +162,11 @@ class FocusGlue(object):
         self._exposure_max = exposure_max
         self._notify = notify
         self._epoch = epoch
+        self._open_focuser = open_focuser
+        self._limit_deg = float(travel_limit_degrees)
+        self._slack_deg = float(slack_degrees)
+        self._driver = None
+        self._lens = None
         video = has_video(camera)
         rig = rigs.decide(camera_interface, device_name, video, link_ok=True)
         self.info = CameraInfo(interface=camera_interface, device_name=device_name, driver_has_video=video, rig=rig)
@@ -210,8 +223,10 @@ class FocusGlue(object):
                 roi = None
                 start = shortest
             gain_min, gain_max = _gain_limits(self.ccd_info)
-            return FocusController(
-                source, self.link, SessionClock(), rig, False,
+            holder = []
+            lens, motor_reason = self._open_lens(lambda st: holder[0].on_lens_change(st) if holder else None)
+            controller = FocusController(
+                source, self.link, SessionClock(), rig, lens, motor_reason=motor_reason,
                 epoch=self._epoch, exposure=start, gain=float(self._gain()), roi=roi,
                 search=_tune_ladder(shortest, ceiling) if rig.picture == 'video' else _stills_search(shortest, ceiling),
                 # the same sources capture checks its own settings against (capture.py: CCD_EXPOSURE, GAIN_INFO)
@@ -221,11 +236,46 @@ class FocusGlue(object):
                 gain_max=gain_max,
                 sensor=sensor,
             )
+            holder.append(controller)
+            return controller
         except Exception:
+            self._close_lens()
             if self._saved is not None:
                 remove_state(self.state_path)
                 self._saved = None
             raise
+
+    def _open_lens(self, on_change):
+        """The session's lens, and why a configured motor is not usable: (Lens, None), (None, reason), or
+        (None, None) when no motor is configured."""
+        if self._open_focuser is None:
+            return None, None
+        try:
+            self._driver = self._open_focuser()
+            spt = int(self._driver.STEPS_PER_TURN)
+            self._lens = Lens(self._driver, limit=int(round(self._limit_deg * spt / 360.0)),
+                              slack=int(round(self._slack_deg * spt / 360.0)), clock=self._epoch, on_change=on_change)
+        except Exception:
+            logger.exception('Focus: the focus motor could not be opened')
+            self._close_lens()
+            return None, MSG_MOTOR_OPEN
+        logger.info('Focus: focus motor %s, %d steps a turn', type(self._driver).__name__, spt)
+        return self._lens, None
+
+    def _close_lens(self):
+        """Stop the lens's mover, then let the driver go (it holds GPIO or a serial port)."""
+        lens, self._lens = self._lens, None
+        driver, self._driver = self._driver, None
+        if lens is not None:
+            try:
+                lens.close()
+            except Exception:
+                logger.exception('Focus: the lens mover did not stop cleanly')
+        if driver is not None:
+            try:
+                driver.deinit()
+            except Exception:
+                logger.exception('Focus: the focus motor did not close cleanly')
 
     def _swap_image_q(self, new_q):
         old = self.camera.image_q
@@ -236,6 +286,7 @@ class FocusGlue(object):
 
     def on_end(self, controller: FocusController) -> None:
         """After the controller stopped the source: put the camera back for the normal schedule."""
+        self._close_lens()  # every end reason: the motor is let go before the camera goes back
         gone = getattr(self.camera, 'disconnected', False) or getattr(self.camera, 'ccd_removed', False)
         try:
             if gone:

@@ -25,7 +25,10 @@ from indi_allsky.focus.link import LinkServer
 from indi_allsky.focus.measure import grade
 from indi_allsky.focus.rigs import RigDecision
 from indi_allsky.focus.sources import RawFrame
+from indi_allsky.focus.lens import Lens
 from tests.focus import synth
+from tests.focus.test_lens import FakeClock as LensClock
+from tests.focus.test_lens import FakeDriver
 
 
 SHAPE = (256, 256)
@@ -531,7 +534,7 @@ def test_bad_values_get_an_error(session, source):
     calls = list(source.calls)
     for msg in ({'kind': 'set_camera', 'exposure': -1, 'gain': 1},
                 {'kind': 'set_camera', 'exposure': 'x', 'gain': 1},
-                {'kind': 'moved', 'cmd_id': -4},
+                {'kind': 'move_to', 'target': 1, 'cmd_id': -4},
                 {'kind': 'star', 'id': 99, 'state': 'pin'},
                 {'kind': 'set_region', 'roi': [1, 2]},
                 {'kind': 'no_such_thing'}):
@@ -596,18 +599,153 @@ def test_preview_sends_whole_frame(session, source):
     assert msg['jpeg']
 
 
-def test_moved_marks_later_frames(session, source, epoch):
+def _lens_session(connect, source, link, closers, limit=400, slack=20, speed=100.0, exposure=2.0):
+    """A begun controller with a real Lens on a fake driver; the lens clock is the controller's epoch."""
+    cid, page = connect()
+    page.cid = cid
+    clock = LensClock()
+    driver = FakeDriver(clock, speed=speed)
+    holder = []
+    lens = Lens(driver, limit=limit, slack=slack, clock=clock,
+                on_change=lambda st: holder[0].on_lens_change(st) if holder else None, sleep=clock.sleep)
+    ctrl = FocusController(source, link, FakeClock(), RIG, lens, epoch=clock, exposure=exposure, gain=100.0)
+    holder.append(ctrl)
+    closers.append(_LensCloser(lens))
+    closers.append(_Ender(ctrl))
+    ctrl.begin(cid)
+    page.json('state')
+    page.json('mode')
+    return ctrl, page, lens, clock
+
+
+class _LensCloser(object):
+    def __init__(self, lens):
+        self.lens = lens
+
+    def close(self):
+        self.lens.close()
+
+
+def test_move_to_marks_later_frames(connect, source, link, closers):
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers)
+    ctrl.handle(page.cid, {'kind': 'move_to', 'target': 30, 'cmd_id': 7})
+    ctrl.service()
+    assert lens.wait(5)
+    rest = page.json('lens', pump=ctrl.service, cmd_id=7, moving=False)
+    assert rest['position'] == 30
+    done = clock.t   # the lens came to rest here; frames begun SETTLE_S later carry the command
+    source.frames.put(raw_frame(GRID, t_end=done + Lens.SETTLE_S - 0.1 + 2.0, exposure=2.0))
+    assert page.frame()['cmd_id'] == 0
+    source.frames.put(raw_frame(GRID, t_end=done + Lens.SETTLE_S + 2.0, exposure=2.0))
+    assert page.frame()['cmd_id'] == 7
+
+
+def test_lens_commands_without_motor(session):
     ctrl, page = session
-    epoch.t = 1000.0
-    ctrl.handle(page.cid, {'kind': 'moved', 'cmd_id': 7})  # settled at 1000.5
-    source.frames.put(raw_frame(GRID, t_end=1002.4, exposure=2.0))  # began 1000.4
-    head = page.frame()
-    assert head['cmd_id'] == 0
-    assert reading(page, 1, ctrl)['cmd_id'] == 0
-    source.frames.put(raw_frame(GRID, t_end=1002.5, exposure=2.0))  # began 1000.5
-    head = page.frame()
-    assert head['cmd_id'] == 7
-    assert reading(page, 2, ctrl)['cmd_id'] == 7
+    for msg in ({'kind': 'move_to', 'target': 5, 'cmd_id': 1}, {'kind': 'nudge', 'steps': 5, 'cmd_id': 2},
+                {'kind': 'back', 'cmd_id': 3}, {'kind': 'autofocus', 'cmd_id': 4}):
+        ctrl.handle(page.cid, msg)
+        err = page.json('error', pump=ctrl.service)
+        assert err['command'] == msg['kind'] and err['message'] == controller_mod.MSG_NO_MOTOR
+
+
+def test_back_without_previous(connect, source, link, closers):
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers)
+    ctrl.handle(page.cid, {'kind': 'back', 'cmd_id': 3})
+    err = page.json('error', pump=ctrl.service)
+    assert err['message'] == controller_mod.MSG_NO_BACK
+
+
+def test_join_gets_lens_and_graph(connect, source, link, closers):
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers)
+    cid2, page2 = connect(controls=False)
+    lens_msg = page2.json('lens', pump=ctrl.service)
+    assert list(lens_msg['reachable']) == [-380, 400]
+    assert 1 <= lens_msg['fine'] <= lens_msg['coarse']
+    graph = page2.json('graph', pump=ctrl.service)
+    assert graph['points'] == [] and graph['fit'] is None
+
+
+BEST = 30   # the simulated lens position of best focus
+
+
+def _blurred(lens, t_end, exposure):
+    """A frame whose stars blur with the lens's distance from BEST at mid-exposure."""
+    x = lens.position_at(t_end - exposure / 2)
+    sigma = 1.2 + 0.025 * abs(x - BEST)
+    stars = [synth.Star(s.x, s.y, sigma, 20000 * (1.5 / sigma) ** 2) for s in GRID]
+    return raw_frame(stars, t_end=t_end, exposure=exposure)
+
+
+def _feed(ctrl, page, source, frame):
+    """Feed one frame and wait for its reading."""
+    page.n = getattr(page, 'n', 0) + 1
+    source.frames.put(frame)
+    page.json('reading', pump=ctrl.service, frame=page.n)
+
+
+def _pick_with_lens(ctrl, page, source, lens, clock, exposure):
+    """Press Pick stars and feed frames at rest (best focus blur at 0) until the pick is graded."""
+    ctrl.handle(page.cid, {'kind': 'pick_stars'})
+    ctrl.service()
+    t = clock.t
+    for _ in range(int(Lens.SETTLE_S + controller_mod.GRADE_SECONDS / exposure) + 6):
+        t += exposure
+        _feed(ctrl, page, source, _blurred(lens, t, exposure))
+        if any(m[0] == 'json' and m[1].get('kind') == 'stars' for m in page.got):
+            break
+    stars = page.json('stars', pump=ctrl.service)
+    assert stars['stars']
+    clock.t = t   # the picture clock has moved on with the frames
+
+
+def _run_scan(ctrl, page, source, lens, clock, exposure):
+    """Pump until the scan move has ended, then feed the frames that ran during it, one at a time."""
+    assert wait_for(lambda: (ctrl.service() or True) and ctrl._af is not None and ctrl._af.stage == 'scan'
+                    and ctrl._af_feed is not None and lens.wait(0) and not lens.state.moving)
+    t = ctrl._af_feed[1]
+    ended = clock.t
+    while t <= ended + exposure:
+        t += exposure
+        _feed(ctrl, page, source, _blurred(lens, t, exposure))
+
+
+def test_autofocus_parks_at_best_focus(connect, source, link, closers):
+    exposure = 0.5
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers, limit=160, exposure=exposure)
+    _pick_with_lens(ctrl, page, source, lens, clock, exposure)
+    ctrl.handle(page.cid, {'kind': 'autofocus', 'cmd_id': 11})
+    _run_scan(ctrl, page, source, lens, clock, exposure)
+    fit = page.json('fit', pump=ctrl.service, timeout=15.0)
+    assert abs(fit['c'] - BEST) <= 4
+    done = page.json('progress', what='autofocus', done=True, pump=ctrl.service, timeout=10.0)
+    assert done['stage'] == 'done'
+    assert lens.wait(5)
+    assert abs(lens.state.position - BEST) <= 4
+    assert lens.state.previous == 0      # Back returns to where autofocus began
+
+
+def test_autofocus_stop_ends_run(connect, source, link, closers):
+    exposure = 0.5
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers, limit=160, exposure=exposure)
+    _pick_with_lens(ctrl, page, source, lens, clock, exposure)
+    ctrl.handle(page.cid, {'kind': 'autofocus', 'cmd_id': 12})
+    assert wait_for(lambda: (ctrl.service() or True) and ctrl._af is not None and ctrl._af.stage == 'scan')
+    ctrl.handle(page.cid, {'kind': 'stop', 'cmd_id': 13})
+    msg = page.json('progress', what='autofocus', done=True, pump=ctrl.service)
+    assert msg['message'] == controller_mod.MSG_AF_STOPPED
+    assert lens.wait(5)
+    ctrl.handle(page.cid, {'kind': 'set_camera', 'exposure': 1.0, 'gain': 100, 'cmd_id': 14})
+    ctrl.service()
+    assert not [m for m in page.drain(0.2) if m[0] == 'json' and m[1].get('kind') == 'error']
+
+
+def test_autofocus_needs_stars(connect, source, link, closers):
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers)
+    ctrl.handle(page.cid, {'kind': 'autofocus', 'cmd_id': 9})
+    err = page.json('error', pump=ctrl.service)
+    assert err['message'] == controller_mod.MSG_AF_NEEDS_STARS
+    assert lens.state.position == 0 and not lens.state.moving
 
 
 def test_falls_behind_keeps_newest(connect, make, source):

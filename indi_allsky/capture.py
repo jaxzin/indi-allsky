@@ -2047,6 +2047,9 @@ class CaptureWorker(Process):
                 reconfigure=self._focus_reconfigure,
                 exposure_max=float(self.config.get('CCD_EXPOSURE_MAX', 15.0)),
                 notify=self._focus_notify,
+                open_focuser=self._focus_focuser_opener(),
+                travel_limit_degrees=float(self.config.get('FOCUSER', {}).get('TRAVEL_LIMIT_DEGREES', 360)),
+                slack_degrees=float(self.config.get('FOCUSER', {}).get('SLACK_DEGREES', 30)),
             )
         except Exception:
             logger.exception('Focus: the live focus service could not be set up')
@@ -2054,6 +2057,18 @@ class CaptureWorker(Process):
             return
 
         self.focus = glue.service
+
+
+    def _focus_focuser_opener(self):
+        """Opens the configured focus motor for a session; None when none is configured."""
+        if not self.config.get('FOCUSER', {}).get('CLASSNAME'):
+            return None
+
+        def open_focuser():
+            from .focuser import IndiAllSkyFocuserInterface
+            return IndiAllSkyFocuserInterface(self.config).focuser
+
+        return open_focuser
 
 
     def _focus_notify(self, key, message):
