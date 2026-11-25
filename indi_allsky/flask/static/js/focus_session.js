@@ -657,6 +657,7 @@
                 S.picking = false;
                 S.tuning = false;
                 S.searching = false;
+                S.af.running = false;  // an autofocus still running says so again with its next progress
                 S.awaitFrame = true;
                 closeRegion();
                 renderStarsUi();
@@ -1827,7 +1828,18 @@
         return S.lens && known(S.lens.limit) && S.lens.limit > 0 ? S.lens.limit : 512;
     }
 
+    // The plot's x geometry from the canvas as it is now: a click must not trust the last paint (a hidden tab has no
+    // animation frames, and the box may have changed size since).
+    function graphGeomX() {
+        var limit = graphLimit();
+        G.lo = -limit;
+        G.hi = limit;
+        G.x0 = 34;
+        G.x1 = Math.max(G.x0 + 1, $id('fs-graph').clientWidth - 8);
+    }
+
     function stepAt(clientX) {
+        graphGeomX();
         var rect = $id('fs-graph').getBoundingClientRect();
         var x = G.lo + (clientX - rect.left - G.x0) / (G.x1 - G.x0) * (G.hi - G.lo);
         return Math.min(G.hi, Math.max(G.lo, x));
@@ -1864,9 +1876,10 @@
             }
             S.drag = null;
             var L = S.lens;
+            var step = stepAt(e.clientX);  // sets G's x geometry first
             var pxPerStep = (G.x1 - G.x0) / (G.hi - G.lo);
             var reach = Array.isArray(L.reachable) ? L.reachable : [G.lo, G.hi];
-            var t = graphTarget(stepAt(e.clientX), reach, S.graph.fit, pxPerStep, SNAP_PX);
+            var t = graphTarget(step, reach, S.graph.fit, pxPerStep, SNAP_PX);
             if (canDrag() && t !== Math.round(L.position)) {
                 lensCommand({kind: 'move_to', target: t}, 'fs-graph');
             }
@@ -1913,11 +1926,7 @@
         var g = S.graph;
         var contrast = g.measure === 'contrast';
         var fit = contrast ? null : g.fit;  // a contrast graph has no curve and no band (spec 6.5)
-        var limit = graphLimit();
-        G.lo = -limit;
-        G.hi = limit;
-        G.x0 = 34;
-        G.x1 = W - 8;
+        graphGeomX();
         G.yt = 16;
         G.yb = H - 20;
         G.top = graphTop(g.points.map(function (p) { return p[2]; }), fit, contrast ? 1 : 4);
