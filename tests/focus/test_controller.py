@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import queue
 import statistics
 import threading
@@ -12,6 +13,7 @@ from indi_allsky.focus import controller as controller_mod
 from indi_allsky.focus.controller import CameraInfo
 from indi_allsky.focus.controller import FocusController
 from indi_allsky.focus.controller import FocusService
+from indi_allsky.focus.controller import MSG_OFF_GLARE
 from indi_allsky.focus.exposure_search import ExposureSearch
 from indi_allsky.focus.exposure_search import MSG_NO_STARS
 from indi_allsky.focus.frame import Stretch
@@ -439,6 +441,37 @@ def test_set_region_restarts_source_and_clears_stars(session, source, epoch):
     assert page.json('stars')['stars'] == []
     assert page.json('mode')['roi'] == [10, 20, 100, 80]
     assert source.calls[-2:] == [('stop',), ('start', (10, 20, 100, 80), 2.0, 100.0)]
+
+
+def _moon_raw(t_end=1001.0):
+    raw = synth.frame(SHAPE, stars=GRID, glints=[synth.Glint(60.0, 60.0, 8.0, 80000)])
+    return RawFrame(raw, 65535.0, 'RGGB', t_end, 1.0, 100.0)
+
+
+def test_first_region_moves_off_a_clipped_light(connect, make, source):
+    cid, page = connect()
+    ctrl = make(roi=(512, 512, 256, 256), sensor=(1024, 1024))
+    ctrl.begin(cid)
+    source.frames.put(_moon_raw())
+    msg = page.json('progress', what='region', pump=ctrl.service)
+    assert msg['message'] == MSG_OFF_GLARE and msg['done'] is True
+    roi = tuple(page.json('mode', pump=ctrl.service, roi=list(ctrl.roi))['roi'])
+    assert roi != (512, 512, 256, 256) and roi[2:] == (256, 256)
+    assert source.calls[-2:] == [('stop',), ('start', roi, 1.0, 100.0)]
+    # the moon (sensor 572, 572; disc radius about 48 px) is clear of the new region
+    x, y, w, h = roi
+    assert math.hypot(max(x - 572, 0, 572 - x - w), max(y - 572, 0, 572 - y - h)) >= 48
+
+
+def test_first_region_stays_without_a_clipped_light(connect, make, source):
+    cid, page = connect()
+    ctrl = make(roi=(512, 512, 256, 256), sensor=(1024, 1024))
+    ctrl.begin(cid)
+    source.frames.put(raw_frame(GRID))
+    reading(page, ctrl=ctrl)
+    ctrl.service()
+    assert source.kinds() == ['start']
+    assert not [m for m in page.drain() if m[0] == 'json' and m[1].get('what') == 'region']
 
 
 def test_preview_sends_whole_frame(session, source):

@@ -61,7 +61,8 @@ Messages to a page:
     measure   measure (sent when the measure switches)
     stars     stars [{id, x, y, snr1, state: kept | weak | saturated | dropped | pinned}], min_snr
               (precedence: pinned, dropped, saturated, then kept or weak by snr1)
-    progress  what ('pick' | 'exposure_search'), message, done; pick also: frame, of, candidates
+    progress  what ('pick' | 'exposure_search' | 'region'), message, done; pick also: frame, of, candidates.
+              'region': the session moved the first region off a clipped light source (`off_glare`), once
     preview   jpeg (base64), width, height (the whole sensor, px), jpeg_width, jpeg_height
     error     message, command
     ended     reason ('done' | 'no_page' | 'idle' | 'failed' | 'stopped')
@@ -105,6 +106,7 @@ from indi_allsky.focus.measure import fix_hot_pixels
 from indi_allsky.focus.measure import grade
 from indi_allsky.focus.measure import measure_star
 from indi_allsky.focus.measure import noise_sigma
+from indi_allsky.focus.measure import off_glare
 from indi_allsky.focus.measure import pick
 from indi_allsky.focus.measure import to_gray
 from indi_allsky.focus.rigs import RigDecision
@@ -141,6 +143,7 @@ MSG_PICKING = 'Picking stars: frame {0:d} of {1:d} · {2:d} found so far'
 MSG_PICK_NONE = 'No stars found to pick. Try a longer exposure.'
 MSG_PICKED = 'Picked {0:d} stars.'
 MSG_PICK_CANCELLED = 'Star pick cancelled: the region moved.'
+MSG_OFF_GLARE = 'The region moved away from a bright light (the moon?). Use Region to choose another.'
 MSG_VISIBLE = 'About {0:d} stars visible · press Pick stars to measure'
 MSG_OVER = 'The picture is over-exposed. Try a shorter exposure.'
 MSG_LOST = 'None of the picked stars is in this picture.'
@@ -264,10 +267,14 @@ class FocusController(object):
                  epoch: Callable[[], float] = time.time, exposure: float = 1.0, gain: float = 0.0, roi=None,
                  search: Optional[ExposureSearch] = None, saved_camera: Optional[dict] = None,
                  exposure_min: Optional[float] = None, exposure_max: Optional[float] = None,
-                 gain_min: Optional[float] = None, gain_max: Optional[float] = None):
+                 gain_min: Optional[float] = None, gain_max: Optional[float] = None,
+                 sensor: Optional[tuple[int, int]] = None):
         """exposure_min .. gain_max: what the camera takes (None: not known). The page's controls stay inside them
         and set_camera refuses anything outside. A source whose `can_set_gain()` is False keeps its gain: the gain
-        limits are then None and set_camera leaves the gain as it is."""
+        limits are then None and set_camera leaves the gain as it is.
+
+        sensor: (width, height) in px. With it and a `roi`, the first frame is checked for a clipped light source
+        (the moon) and the region moves off it (`off_glare`)."""
         self.source = source
         can_set_gain = getattr(source, 'can_set_gain', None)
         self._gain_settable = bool(can_set_gain()) if callable(can_set_gain) else True
@@ -323,6 +330,8 @@ class FocusController(object):
         self._pending_measure = (None, 0)
         self._search_done = False
         self._last_format = (None, 65535.0)
+        self._sensor = tuple(sensor) if sensor is not None else None
+        self._glare_check = self._sensor is not None and self.roi is not None
 
     @property
     def active(self) -> bool:
@@ -727,6 +736,15 @@ class FocusController(object):
                 self._pick_press = None
             self.link.broadcast_json({'kind': 'progress', 'what': 'pick', 'message': message, 'done': True,
                                       'frame': PICK_FRAMES, 'of': PICK_FRAMES, 'candidates': 0})
+        elif what == 'off_glare':
+            _, old, new = request
+            if self.roi != tuple(old):
+                return  # a page moved the region meanwhile: its choice wins
+            logger.info('Focus: a clipped light source in region %s; moving to %s', list(old), list(new))
+            self._cmd_set_region(None, {'roi': list(new)})
+            if self.roi == tuple(new):
+                self.link.broadcast_json({'kind': 'progress', 'what': 'region', 'message': MSG_OFF_GLARE,
+                                          'done': True})
         elif what == 'search':
             step = request[1]
             with self._lock:
@@ -865,8 +883,16 @@ class FocusController(object):
             message = None
 
         # -- picking and the exposure search ---------------------------------------------------------------------------
+        moving = False
+        if self._glare_check:
+            self._glare_check = False
+            roi = self.roi
+            new = off_glare(gray, clip, roi, self._sensor) if roi is not None else None
+            if new is not None:
+                self._post(('off_glare', roi, new))
+                moving = True  # the search waits for the new region's frames
         self._step_pick(snap, frame, gray, fixed, clip, sigma, exposure_start)
-        if (self._search is not None and snap['search_on'] and not self._search_done and not picked
+        if (not moving and self._search is not None and snap['search_on'] and not self._search_done and not picked
                 and self._pick is None and math.isclose(frame.exposure, self._search.exposure)):
             s = self._search.step(count, level)
             self._search_done = s.done

@@ -189,6 +189,7 @@ class FocusGlue(object):
                 start = min(max(VIDEO_START_EXPOSURE_S, shortest), ceiling)
             else:
                 source = StillsSource(self.camera, self._swap_image_q)
+                sensor = None
                 roi = None
                 start = shortest
             gain_min, gain_max = _gain_limits(self.ccd_info)
@@ -201,6 +202,7 @@ class FocusGlue(object):
                 exposure_max=ceiling,
                 gain_min=gain_min,
                 gain_max=gain_max,
+                sensor=sensor,
             )
         except Exception:
             if self._saved is not None:

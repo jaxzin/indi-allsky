@@ -42,7 +42,8 @@ PICK_SAME_STAR_PX = 6.0
 # masked single very bright stars, so it was dropped.
 GLARE_CLIP_MIN_AREA = 20    # a clipped blob at least this big is a light source, not a clipped star core
 GLARE_CLIP_GROW = 6.0       # around such a blob, mask out to this many times its radius (spikes, ghosts)
-LOCAL_NOISE_PX = 24.0       # a candidate must clear `sigma` against the spread of the picture around it
+OFF_GLARE_STEP_PX = 32       # off_glare tries regions on this grid
+LOCAL_NOISE_PX = 24.0      # a candidate must clear `sigma` against the spread of the picture around it
 
 MEASURE_BOX = 25
 MEASURE_CLIP_SIGMA = 2.0
@@ -197,6 +198,43 @@ def glare_mask(
         radius = int(round(clip_grow * math.sqrt(area / math.pi)))
         cv2.circle(mask, (int(round(cent[i][0])), int(round(cent[i][1]))), radius, 1, -1)
     return mask.astype(bool)
+
+
+def off_glare(
+    gray: np.ndarray,
+    clip: float,
+    roi: tuple[int, int, int, int],
+    sensor: tuple[int, int],
+    *,
+    clip_min_area: int = GLARE_CLIP_MIN_AREA,
+    clip_grow: float = GLARE_CLIP_GROW,
+    step: int = OFF_GLARE_STEP_PX,
+) -> Optional[tuple[int, int, int, int]]:
+    """A region the same size as `roi` clear of the largest clipped light source in `gray` (a picture of `roi`).
+
+    None when there is no such source, or no clear place on the sensor. Of the clear places on a `step` px grid, the
+    one whose centre is nearest the sensor's centre (where stars are roundest). x and y are even (the Bayer grid).
+    """
+    n, _, stats, cent = cv2.connectedComponentsWithStats((gray >= clip).astype(np.uint8), connectivity=8)
+    areas = [int(stats[i, cv2.CC_STAT_AREA]) for i in range(1, n)]
+    if not areas or max(areas) < clip_min_area:
+        return None
+    i = 1 + int(np.argmax(areas))
+    rx, ry, w, h = roi
+    mx, my = rx + float(cent[i][0]), ry + float(cent[i][1])
+    radius = clip_grow * math.sqrt(areas[i - 1] / math.pi)
+    width, height = sensor
+    best = None
+    for y in range(0, height - h + 1, step):
+        for x in range(0, width - w + 1, step):
+            dx = max(x - mx, 0.0, mx - (x + w))
+            dy = max(y - my, 0.0, my - (y + h))
+            if math.hypot(dx, dy) < radius:
+                continue
+            d = math.hypot(x + w / 2.0 - width / 2.0, y + h / 2.0 - height / 2.0)
+            if best is None or d < best[0]:
+                best = (d, x - x % 2, y - y % 2)
+    return None if best is None else (best[1], best[2], w, h)
 
 
 def pick(

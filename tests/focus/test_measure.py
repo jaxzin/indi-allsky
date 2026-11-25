@@ -17,6 +17,7 @@ from indi_allsky.focus.measure import glare_mask
 from indi_allsky.focus.measure import grade
 from indi_allsky.focus.measure import measure_star
 from indi_allsky.focus.measure import noise_sigma
+from indi_allsky.focus.measure import off_glare
 from indi_allsky.focus.measure import pick
 from indi_allsky.focus.measure import to_gray
 from tests.focus import synth
@@ -316,3 +317,22 @@ def test_grade():
     assert grade(7.9, DEFAULT_MIN_SNR) == 'weak'
     assert grade(8.0, DEFAULT_MIN_SNR) == 'kept'
     assert grade(3.0, 3.0) == 'kept'
+
+
+def test_off_glare_moves_the_region_clear_of_the_moon():
+    gray = _moon_frame()                                        # moon at (150, 150), radius 15: disc about 90 px
+    roi = (1000, 1200, 512, 512)
+    new = off_glare(gray, 0.98 * 65535, roi, (3000, 3000))
+    x, y, w, h = new
+    assert (w, h) == (512, 512) and x % 2 == 0 and y % 2 == 0
+    assert 0 <= x <= 3000 - w and 0 <= y <= 3000 - h
+    mx, my = 1150.0, 1350.0
+    assert math.hypot(max(x - mx, 0, mx - x - w), max(y - my, 0, my - y - h)) >= 90
+    # nearest the sensor's centre: no clear region on the grid is closer
+    assert math.hypot(x + 256 - 1500, y + 256 - 1500) < 300
+
+
+def test_off_glare_none_without_a_light_or_without_room():
+    clean = _clean_gray(synth.frame(shape=(512, 512), stars=FAR_STARS))[0]
+    assert off_glare(clean, 0.98 * 65535, (0, 0, 512, 512), (3000, 3000)) is None
+    assert off_glare(_moon_frame(), 0.98 * 65535, (0, 0, 512, 512), (512, 512)) is None
