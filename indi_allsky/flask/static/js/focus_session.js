@@ -460,8 +460,27 @@
             return {key: k, label: STEP_LABELS[k], state: state};
         });
     }
-    var STEP_LABELS = {tune: 'Tune', pick: 'Pick stars', autofocus: 'Autofocus', check: 'Check',
+    var STEP_LABELS = {tune: 'Tune exposure', pick: 'Pick stars', autofocus: 'Autofocus', check: 'Check focus',
                        hand: 'Focus by hand'};
+
+    // One line under the step bar for the current step only. `busy`: the step is running on its own (a tune, a
+    // pick, an autofocus run); otherwise it waits for the reader's button.
+    var STEP_HELP = {
+        tune: 'Wait while the camera finds the exposure that shows the most stars, as fast as possible.',
+        pick: {busy: 'Wait while the stars to measure are chosen. Their size shows how sharp the focus is.',
+               idle: 'Press Pick stars to choose the stars to measure. Their size shows how sharp the focus is.'},
+        autofocus: {busy: 'Wait while the lens moves through focus and settles at the sharpest point.',
+                    idle: 'Press Autofocus to move the lens through focus and settle at the sharpest point.'},
+        check: 'Check that the stars look sharp. Nudge the lens or run Autofocus again if not.',
+        hand: 'Turn the focus ring slowly and watch the star size fall to its lowest.'
+    };
+    function stepHelp(key, busy) {
+        var help = STEP_HELP[key];
+        if (help === undefined) {
+            return '';
+        }
+        return typeof help === 'string' ? help : help[busy ? 'busy' : 'idle'];
+    }
 
     var STAGES = ['start', 'scan', 'fit', 'park'];
     var STAGE_WORDS = {start: 'Moving to the start', scan: 'Scanning outward', fit: 'Finding best focus',
@@ -494,7 +513,7 @@
     var pure = {
         signed: signed, fitModel: fitModel, drawableFit: drawableFit, motorInfo: motorInfo,
         autofocusEstimate: autofocusEstimate, autofocusLabel: autofocusLabel, graphTarget: graphTarget,
-        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, autofocusRows: autofocusRows,
+        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, stepHelp: stepHelp, autofocusRows: autofocusRows,
         secondsLeft: secondsLeft, stageWords: stageWords,
         pendingDropKind: pendingDropKind, pendingPicture: pendingPicture, pendingSpins: pendingSpins,
         pendingAnswered: pendingAnswered,
@@ -2119,6 +2138,8 @@
                 ol.appendChild(li);
             });
         }
+        var current = steps.filter(function (st) { return st.state === 'current'; })[0];
+        setText($id('fs-step-help'), current ? stepHelp(current.key, S.picking || S.af.running) : '');
         var af = S.af;
         show($id('fs-af'), af.running);
         setText($id('fs-af-msg'), af.running ? '' : af.failed);

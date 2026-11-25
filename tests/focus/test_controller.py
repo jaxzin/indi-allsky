@@ -691,12 +691,12 @@ def _pick_with_lens(ctrl, page, source, lens, clock, exposure):
     t = clock.t
     for _ in range(int(Lens.SETTLE_S + controller_mod.GRADE_SECONDS / exposure) + 6):
         t += exposure
+        clock.t = t   # the picture clock moves on with the frames (autofocus may start mid-feed)
         _feed(ctrl, page, source, _blurred(lens, t, exposure))
         if any(m[0] == 'json' and m[1].get('kind') == 'stars' for m in page.got):
             break
     stars = page.json('stars', pump=ctrl.service)
     assert stars['stars']
-    clock.t = t   # the picture clock has moved on with the frames
 
 
 def _run_scan(ctrl, page, source, lens, clock, exposure):
@@ -710,11 +710,11 @@ def _run_scan(ctrl, page, source, lens, clock, exposure):
         _feed(ctrl, page, source, _blurred(lens, t, exposure))
 
 
-def test_autofocus_parks_at_best_focus(connect, source, link, closers):
+def test_a_pick_starts_autofocus_and_it_parks_at_best_focus(connect, source, link, closers):
     exposure = 0.5
     ctrl, page, lens, clock = _lens_session(connect, source, link, closers, limit=160, exposure=exposure)
     _pick_with_lens(ctrl, page, source, lens, clock, exposure)
-    ctrl.handle(page.cid, {'kind': 'autofocus', 'cmd_id': 11})
+    # no Autofocus press: the finished pick starts it
     _run_scan(ctrl, page, source, lens, clock, exposure)
     fit = page.json('fit', pump=ctrl.service, timeout=15.0)
     assert abs(fit['c'] - BEST) <= 4
@@ -723,13 +723,40 @@ def test_autofocus_parks_at_best_focus(connect, source, link, closers):
     assert lens.wait(5)
     assert abs(lens.state.position - BEST) <= 4
     assert lens.state.previous == 0      # Back returns to where autofocus began
+    # the graph holds the sweep's samples only: frames at rest after the run add none
+    swept = list(ctrl._points)
+    assert swept and all(-80 <= x <= 80 for x, _, _ in swept)
+    t = clock.t
+    for _ in range(3):
+        t += exposure
+        _feed(ctrl, page, source, _blurred(lens, t, exposure))
+    assert list(ctrl._points) == swept
+
+
+def test_frames_at_rest_draw_no_graph_points(connect, source, link, closers):
+    exposure = 0.5
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers, limit=160, exposure=exposure)
+    ctrl._af_auto = None
+    t = clock.t
+    for _ in range(4):
+        t += exposure
+        _feed(ctrl, page, source, _blurred(lens, t, exposure))
+    assert list(ctrl._points) == []
+
+
+def test_lens_command_cancels_the_queued_autofocus(connect, source, link, closers):
+    exposure = 0.5
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers, limit=160, exposure=exposure)
+    with ctrl._lock:
+        ctrl._af_auto = ctrl._stars_gen
+    ctrl.handle(page.cid, {'kind': 'nudge', 'steps': 5, 'cmd_id': 21})
+    assert ctrl._af_auto is None
 
 
 def test_autofocus_stop_ends_run(connect, source, link, closers):
     exposure = 0.5
     ctrl, page, lens, clock = _lens_session(connect, source, link, closers, limit=160, exposure=exposure)
     _pick_with_lens(ctrl, page, source, lens, clock, exposure)
-    ctrl.handle(page.cid, {'kind': 'autofocus', 'cmd_id': 12})
     assert wait_for(lambda: (ctrl.service() or True) and ctrl._af is not None and ctrl._af.stage == 'scan')
     ctrl.handle(page.cid, {'kind': 'stop', 'cmd_id': 13})
     msg = page.json('progress', what='autofocus', done=True, pump=ctrl.service)
@@ -798,6 +825,20 @@ def test_tune_runs_at_start_and_settles(connect, make, source):
     step = page.json('progress', what='tune', pump=ctrl.service)
     assert step == {'kind': 'progress', 'what': 'tune', 'message': 'Tuned: 0.2 s · 16 stars.', 'done': True}
     assert ctrl.exposure == 0.2
+    # stars found: the pick starts on its own
+    assert page.json('progress', what='pick', pump=ctrl.service)['done'] is False
+
+
+def test_a_tune_without_stars_does_not_start_a_pick(connect, make, source):
+    cid, page = connect()
+    ctrl = _tuned(make)
+    ctrl.begin(cid)
+    page.json('progress', what='tune')
+    for exposure in (0.1, 0.2):
+        source.frames.put(raw_frame((), exposure=exposure))
+        page.json('progress', what='tune', pump=ctrl.service)
+    assert not [m for m in _progress(page) if m['what'] == 'pick']
+    assert ctrl._pick_press is None
 
 
 def test_tune_skips_frames_of_the_wrong_point(connect, make, source):

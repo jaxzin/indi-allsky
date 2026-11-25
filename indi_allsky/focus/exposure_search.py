@@ -27,6 +27,7 @@ class SearchStep:
     done: bool
     message: str
     gain: float | None = None  # the gain to use with it; None: keep the gain (this search never changes it)
+    found: bool = False  # on done: the search settled where there are stars to pick
 
 
 def brightness(gray: np.ndarray, full_scale: float) -> str:
@@ -62,8 +63,8 @@ class ExposureSearch(object):
         self.exposure = float(start) if float(start) > 0 else self.shortest
         self._final: SearchStep | None = None
 
-    def _finish(self, message: str) -> SearchStep:
-        self._final = SearchStep(self.exposure, True, message)
+    def _finish(self, message: str, found: bool = False) -> SearchStep:
+        self._final = SearchStep(self.exposure, True, message, found=found)
         return self._final
 
     def first(self) -> None:
@@ -87,7 +88,7 @@ class ExposureSearch(object):
             )
 
         if star_count >= FOUND_STARS:
-            return self._finish('Found {0:d} stars at {1:g} s.'.format(star_count, self.exposure))
+            return self._finish('Found {0:d} stars at {1:g} s.'.format(star_count, self.exposure), found=True)
 
         if level == 'bright':
             return self._finish(MSG_BRIGHT)

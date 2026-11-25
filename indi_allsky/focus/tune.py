@@ -154,7 +154,8 @@ class Tune(object):
         if best >= FOUND_STARS:
             good = [p for p in usable if p.count >= KNEE_FRACTION * best]
             p = min(good, key=lambda q: (q.exposure, _gain_key(q.gain)))
-            final = SearchStep(p.exposure, True, MSG_TUNED.format(where(p.exposure, p.gain), p.count), p.gain)
+            final = SearchStep(p.exposure, True, MSG_TUNED.format(where(p.exposure, p.gain), p.count), p.gain,
+                               found=True)
         elif any(p.level == 'bright' for p in taken):
             p = min((q for q in taken if q.level == 'bright'), key=lambda q: (q.exposure, _gain_key(q.gain)))
             final = SearchStep(p.exposure, True, MSG_BRIGHT, p.gain)

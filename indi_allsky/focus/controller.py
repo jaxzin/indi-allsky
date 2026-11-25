@@ -382,6 +382,7 @@ class FocusController(object):
         self._af = None
         self._af_gen = 0
         self._af_cmd = None
+        self._af_auto = None         # stars_gen of a pick that starts autofocus once stars are measured
         self._af_seen = None      # t_end of the newest scan frame applied
         self._af_scan_end = None  # (epoch the scan move ended, deadline for its last frames)
 
@@ -472,23 +473,24 @@ class FocusController(object):
         self.link.broadcast_json(self._mode_msg())
         return True
 
-    def _go(self, step) -> None:
+    def _go(self, step):
         """Move the camera to a search step and report it. A point the camera refuses is skipped (a tune) or stops
-        the search (the stills search); a refusal with no way back has ended the session."""
+        the search (the stills search); a refusal with no way back has ended the session. Returns the step the
+        camera is on, or None."""
         while True:
             moved = self._move_to(step)
             if moved:
                 self._search_progress(step)
-                return
+                return step
             if moved is None:
-                return
+                return None
             fail = getattr(self._search, 'fail', None)
             if fail is None or step.done:
                 with self._lock:
                     self._search_on = False
                 self.link.broadcast_json({'kind': 'progress', 'what': self._search.kind, 'done': True,
                                           'message': self._refused(step.exposure, self._step_gain(step))})
-                return
+                return None
             step = fail()  # a tune has a finite ladder, and its last step is done
             if step.done:
                 self._settled(step)
@@ -596,6 +598,7 @@ class FocusController(object):
         self._service_lens()
         if not self._active:
             return
+        self._auto_autofocus()
 
         if reason is not None:
             self.end(reason)
@@ -806,19 +809,23 @@ class FocusController(object):
     def _cmd_pick_stars(self, cid, msg):
         if self._af_busy(cid, 'pick_stars', msg):
             return
+        if not self._begin_pick():
+            self._error(cid, 'pick_stars', MSG_SEARCH_BUSY)
+
+    def _begin_pick(self) -> bool:
+        """Start a pick. False: a tune is running."""
         with self._lock:
             # stopping a tune would leave the camera on whichever ladder point it had reached; the stills search
             # only ever lengthens toward stars, so a pick just ends it there
-            searching = self._search_on and self._search.kind == 'tune'
-            if not searching:
-                self._pick_gen += 1
-                self._pick_press = self._epoch()
-                self._search_on = False
-        if searching:
-            self._error(cid, 'pick_stars', MSG_SEARCH_BUSY)
-            return
+            if self._search_on and self._search.kind == 'tune':
+                return False
+            self._pick_gen += 1
+            self._pick_press = self._epoch()
+            self._search_on = False
+            self._af_auto = None
         self.link.broadcast_json({'kind': 'progress', 'what': 'pick', 'message': MSG_PICK_WAIT,
                                   'done': False, 'frame': 0, 'of': PICK_FRAMES, 'candidates': 0})
+        return True
 
     def _cmd_star(self, cid, msg):
         state = msg.get('state')
@@ -894,6 +901,7 @@ class FocusController(object):
         if not self._lens_ready(cid, command, cmd_id):
             return
         with self._lock:
+            self._af_auto = None  # the page took the lens: it decides what comes next
             if cmd_id is not None:
                 self.ledger.begin(cmd_id)
             self._lens_cmd = cmd_id
@@ -918,6 +926,8 @@ class FocusController(object):
         self._page_move(cid, 'back', _cmd_id(msg), lambda: self.lens.back())
 
     def _cmd_stop(self, cid, msg):
+        with self._lock:
+            self._af_auto = None
         if self.lens is None:
             self._error(cid, 'stop', MSG_NO_MOTOR)
             return
@@ -935,25 +945,49 @@ class FocusController(object):
         cmd_id = _cmd_id(msg)
         if not self._lens_ready(cid, 'autofocus', cmd_id):
             return
+        refused = self._start_autofocus(cmd_id)
+        if refused is not None:
+            self._error(cid, 'autofocus', refused, cmd_id)
+
+    def _auto_autofocus(self) -> None:
+        """On the owning thread: start the autofocus a finished pick queued, once its stars are measured."""
+        with self._lock:
+            queued = self._af_auto
+            if queued is None:
+                return
+            if queued != self._stars_gen or not self._stars:
+                self._af_auto = None  # those stars are gone
+                return
+        if self.lens is None or self._af_running() or self.lens.state.moving or self._measure != 'stars':
+            return  # not yet: the next pass looks again
+        with self._lock:
+            self._af_auto = None
+        refused = self._start_autofocus(None)
+        if refused is not None:
+            logger.info('Focus: autofocus after the pick did not start: %s', refused)
+
+    def _start_autofocus(self, cmd_id) -> Optional[str]:
+        """Start an autofocus run; the lens is ready. Returns why not, or None."""
         with self._lock:
             picking = self._pick_press is not None
             searching = self._search_on
             picked = bool(self._stars)
+            self._af_auto = None
         if picking:
-            self._error(cid, 'autofocus', MSG_PICK_BUSY, cmd_id)
-            return
+            return MSG_PICK_BUSY
         if searching:
-            self._error(cid, 'autofocus', MSG_SEARCH_BUSY, cmd_id)
-            return
+            return MSG_SEARCH_BUSY
         if not picked or self._measure != 'stars':
-            self._error(cid, 'autofocus', MSG_AF_NEEDS_STARS, cmd_id)
-            return
+            return MSG_AF_NEEDS_STARS
         st = self.lens.state
         af = Autofocus(here=st.position, reachable=self.lens.reachable(), limit=st.limit, exposure=self.exposure,
                        speed=st.speed)
         if not self.lens.move_to(af.start):
-            self._error(cid, 'autofocus', MSG_LENS_BUSY, cmd_id)
-            return
+            return MSG_LENS_BUSY
+        with self._lock:
+            self._points.clear()  # the graph shows this run's sweep only
+            self._fit = None
+        self.link.broadcast_json(self._graph_msg())
         self.lens.set_previous(af.here)
         self._af = af
         self._af_gen += 1
@@ -965,6 +999,7 @@ class FocusController(object):
                 self.ledger.begin(cmd_id)
         logger.info('Focus: autofocus from %d, scan %d..%d at %.1f steps/s', af.here, af.start, af.end, af.max_rate)
         self.link.broadcast_json(self._af_progress())
+        return None
 
     def _service_lens(self) -> None:
         """On the owning thread: send the lens's news, settle a page move, and step a running autofocus."""
@@ -1187,6 +1222,9 @@ class FocusController(object):
             self.link.broadcast_json({'kind': 'progress', 'what': 'pick', 'message': MSG_PICKED.format(len(found)),
                                       'done': True, 'frame': PICK_FRAMES, 'of': PICK_FRAMES,
                                       'candidates': len(found)})
+            if found and self.lens is not None:
+                with self._lock:
+                    self._af_auto = self._stars_gen  # starts once the worker measures these stars
         elif what == 'preview':
             _, cid, reply = request
             if reply is None:
@@ -1254,7 +1292,9 @@ class FocusController(object):
                     return  # stopped by the sliders, or a newer search is on its way
             if step.done:
                 self._settled(step)
-            self._go(step)
+            landed = self._go(step)
+            if landed is not None and landed.done and landed.found and self._active and not self._af_running():
+                self._begin_pick()  # the next step follows on its own: stars to measure
 
     # -- the worker ------------------------------------------------------------------------------------------------
 
@@ -1397,17 +1437,16 @@ class FocusController(object):
                 x = self.lens.position_at(capture_time)
             if x is not None:
                 x = float(x)
-                if measure == 'stars':
-                    points = [[x, sid, sz] for sid, sz in star_sizes]
-                elif measure == 'contrast' and still and contrast is not None:
-                    points = [[x, None, contrast]]
-            if points:
-                with self._lock:
-                    self._points.extend(points)
             feed = snap['af_feed']
             if feed is not None and exposure_start >= feed[1]:
+                # the graph holds the autofocus sweep's samples only, never live frames between sweeps
+                if x is not None and measure == 'stars':
+                    points = [[x, sid, sz] for sid, sz in star_sizes]
+                if points:
+                    with self._lock:
+                        self._points.extend(points)
                 self._post(('af_frame', feed[0], frame.t_end, x if measure == 'stars' else None,
-                            [(sid, sz) for _, sid, sz in points] if measure == 'stars' else []))
+                            [(sid, sz) for _, sid, sz in points]))
 
         # -- picking and the exposure search ---------------------------------------------------------------------------
         moving = False

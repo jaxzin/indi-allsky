@@ -33,6 +33,8 @@
     .fs-step-done { color: var(--color-success); }
     .fs-step-current { font-weight: 700; color: var(--color-primary); }
     .fs-step-todo, .fs-step-skipped { opacity: 0.6; }
+    .fs-step-help { margin: 4px 0 0; font-size: 0.85rem; }
+    .fs-step-help:empty { display: none; }
     .fs-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
     .fs-af { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
     .fs-af progress { color: var(--color-primary); }
@@ -57,7 +59,8 @@
     .fs-clear-row { display: flex; justify-content: flex-end; }
     .fs-pic { grid-area: pic; position: relative; background: #000; border: 1px solid var(--color-base-300); border-radius: 8px; overflow: hidden; touch-action: manipulation; }
     .fs-pic canvas, .fs-pic svg { display: block; width: 100%; height: auto; }
-    .fs-pic svg { position: absolute; left: 0; top: 0; height: 100%; pointer-events: none; }
+    /* the rings take the picture's box, not the panel's: the panel can be taller than the picture */
+    .fs-pic svg { position: absolute; left: 0; top: 0; pointer-events: none; }
     .fs-pic .fs-close { position: absolute; top: 6px; right: 6px; z-index: 3; }
     .fs-num { grid-area: num; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
     .fs-status { grid-area: status; display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 0.9rem; white-space: nowrap; min-width: 0; }
@@ -154,6 +157,7 @@
 
         <nav id="fs-stages" class="fs-stages fs-panel" aria-label="Focus session steps">
             <ol id="fs-steps" class="fs-steps"></ol>
+            <p id="fs-step-help" class="fs-step-help fs-sub" aria-live="polite"></p>
             <div id="fs-af" class="fs-af" role="status" hidden>
                 <div class="fs-af-head"><span id="fs-af-title" class="fs-af-title">Autofocus</span><span id="fs-af-left" class="fs-af-left fs-muted"></span></div>
                 <progress id="fs-af-bar" class="tw:progress tw:w-full" max="100" aria-label="Autofocus progress"></progress>

@@ -309,7 +309,20 @@ def test_session_steps_with_and_without_a_motor():
     assert got[4] == 'tune:done pick:done autofocus:done check:current'
     assert got[5] == 'tune:done pick:done autofocus:skipped check:current'
     assert got[6] == 'tune:done pick:done hand:current'
-    assert got[7] == ['Tune', 'Pick stars', 'Autofocus', 'Check']
+    assert got[7] == ['Tune exposure', 'Pick stars', 'Autofocus', 'Check focus']
+
+
+def test_step_help_says_wait_or_press():
+    got = run('console.log(JSON.stringify([h.stepHelp("tune", true), h.stepHelp("pick", true),'
+              ' h.stepHelp("pick", false), h.stepHelp("autofocus", false), h.stepHelp("hand", false),'
+              ' h.stepHelp("nope", false)]));')
+
+    assert got[0].startswith('Wait while the camera finds the exposure')
+    assert got[1].startswith('Wait while the stars')
+    assert got[2].startswith('Press Pick stars')
+    assert got[3].startswith('Press Autofocus')
+    assert got[4].startswith('Turn the focus ring')
+    assert got[5] == ''
 
 
 def test_autofocus_rows_in_words():
