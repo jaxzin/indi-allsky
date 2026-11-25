@@ -33,6 +33,7 @@ KNEE_FRACTION = 0.80
 
 MSG_TUNING = 'Tuning: {0:d} of {1:d} · {2}'
 MSG_TUNED = 'Tuned: {0} · {1:d} stars.'
+MSG_TUNE_REFUSED = 'The camera took none of the tune settings. Your settings are kept.'
 
 
 def ladder_exposures(shortest: float, ceiling: float) -> list[float]:
@@ -121,6 +122,16 @@ class Tune(object):
             return self._final
         p = self.points[self._i]
         p.count, p.level, p.t = int(star_count), level, t
+        return self._advance()
+
+    def fail(self) -> SearchStep:
+        """The camera refused the current point: mark it 'failed' (it never wins) and go on to the next."""
+        if self._final is not None:
+            return self._final
+        self.points[self._i].level = 'failed'
+        return self._advance()
+
+    def _advance(self) -> SearchStep:
         self._i += 1
         while self._i < len(self.points) and self._dead(self.points[self._i]):
             self._i += 1
@@ -154,9 +165,12 @@ class Tune(object):
             mid = [p for p in at if p.gain == self._mid_gain]
             p = mid[0] if mid else min(at, key=lambda q: _gain_key(q.gain))
             final = SearchStep(p.exposure, True, MSG_NO_STARS, p.gain)
-        else:
-            p = self.points[0]  # every point over-exposed: the shortest, lowest gain
+        elif taken:
+            # every point taken was over-exposed: the shortest, lowest gain
+            p = min(taken, key=lambda q: (q.exposure, _gain_key(q.gain)))
             final = SearchStep(p.exposure, True, MSG_SHORTEST_OVER, p.gain)
+        else:
+            final = SearchStep(None, True, MSG_TUNE_REFUSED)  # the camera refused them all: stay where it is
         self._final = final
         return final
 

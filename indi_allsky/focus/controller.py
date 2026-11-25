@@ -122,6 +122,7 @@ from indi_allsky.focus.session import CommandLedger
 from indi_allsky.focus.session import SessionRules
 from indi_allsky.focus.sources import normalise_bayer
 from indi_allsky.focus.tune import count_stars
+from indi_allsky.focus.tune import where
 
 
 logger = logging.getLogger('indi_allsky')
@@ -146,6 +147,7 @@ MSG_CONTROLS = 'Only a page with controls can do that.'
 MSG_NO_SESSION = 'No focus session is running.'
 MSG_UNKNOWN = 'Unknown command.'
 MSG_COMMAND_FAILED = 'That did not work. The focus session goes on.'
+MSG_CAMERA_REFUSED = 'The camera did not take {0}. It is back on {1}.'
 MSG_INVALID = 'Not a valid {0}.'
 MSG_PICK_BUSY = 'Wait for the star pick to finish.'
 MSG_SEARCH_BUSY = 'Wait for the tune to finish.'
@@ -405,18 +407,68 @@ class FocusController(object):
         self.link.broadcast_json({'kind': 'progress', 'what': self._search.kind, 'message': step.message,
                                   'done': step.done})
 
-    def _move_to(self, step) -> bool:
-        """Put the camera on a search step's exposure and gain. False when the source failed (the session ends)."""
-        gain = self.gain if step.gain is None or not self._gain_settable else float(step.gain)
+    def _step_gain(self, step) -> float:
+        return self.gain if step.gain is None or not self._gain_settable else float(step.gain)
+
+    def _move_to(self, step) -> Optional[bool]:
+        """Put the camera on a search step's exposure and gain. Same answers as _set_camera."""
+        gain = self._step_gain(step)
         if step.exposure is None or (math.isclose(step.exposure, self.exposure) and math.isclose(gain, self.gain)):
             return True
-        if not self._source_call('set the exposure', self.source.set_camera, step.exposure, gain):
-            return False
+        moved = self._set_camera(step.exposure, gain)
+        if not moved:
+            return moved
         self.exposure, self.gain = float(step.exposure), gain
         with self._lock:
             self._search_since = self._epoch()
         self.link.broadcast_json(self._mode_msg())
         return True
+
+    def _go(self, step) -> None:
+        """Move the camera to a search step and report it. A point the camera refuses is skipped (a tune) or stops
+        the search (the stills search); a refusal with no way back has ended the session."""
+        while True:
+            moved = self._move_to(step)
+            if moved:
+                self._search_progress(step)
+                return
+            if moved is None:
+                return
+            fail = getattr(self._search, 'fail', None)
+            if fail is None or step.done:
+                with self._lock:
+                    self._search_on = False
+                self.link.broadcast_json({'kind': 'progress', 'what': self._search.kind, 'done': True,
+                                          'message': self._refused(step.exposure, self._step_gain(step))})
+                return
+            step = fail()  # a tune has a finite ladder, and its last step is done
+            if step.done:
+                self._settled(step)
+
+    def _settled(self, step) -> None:
+        with self._lock:
+            self._search_on = False
+        if hasattr(self._search, 'table'):
+            logger.info('Focus: tune ladder (%s)\n%s', step.message, self._search.table())
+
+    def _set_camera(self, exposure, gain) -> Optional[bool]:
+        """Put the camera on exposure and gain. True: done. False: refused, and back on the settings it had (the
+        session goes on). None: refused with no way back (the session ended as failed)."""
+        try:
+            self.source.set_camera(exposure, gain)
+            return True
+        except Exception:
+            logger.exception('Focus: the camera refused %s', where(exposure, gain))
+        try:
+            self.source.set_camera(self.exposure, self.gain)
+            return False
+        except Exception:
+            logger.exception('Focus: the camera could not go back to %s', where(self.exposure, self.gain))
+            self.end('failed')
+            return None
+
+    def _refused(self, exposure, gain) -> str:
+        return MSG_CAMERA_REFUSED.format(where(exposure, gain), where(self.exposure, self.gain))
 
     def end(self, reason: str) -> None:
         with self._lock:
@@ -571,13 +623,17 @@ class FocusController(object):
         if stopped:
             self.link.broadcast_json({'kind': 'progress', 'what': self._search.kind, 'message': MSG_SEARCH_STOPPED,
                                       'done': True})
-        if not self._source_call('set the exposure', self.source.set_camera, exposure, gain):
+        moved = self._set_camera(exposure, gain)
+        if moved is None:
             return
-        self.exposure, self.gain = exposure, gain
+        if moved:
+            self.exposure, self.gain = exposure, gain
         if cmd_id is not None:
             with self._lock:
                 self.ledger.done(cmd_id, 0.0)
-        self.link.broadcast_json(self._mode_msg())
+        if not moved:
+            self._error(cid, 'set_camera', self._refused(exposure, gain), cmd_id)
+        self.link.broadcast_json(self._mode_msg())  # on a refusal, the sliders go back
 
     def _cmd_set_region(self, cid, msg):
         roi = _roi(msg.get('roi'))
@@ -625,10 +681,8 @@ class FocusController(object):
 
     def _restart_search(self):
         first = self._new_search()
-        if first is None:
-            return
-        if self._move_to(first):
-            self._search_progress(first)
+        if first is not None:
+            self._go(first)
 
     def _cmd_preview(self, cid, msg):
         if self._preview_thread is not None and self._preview_thread.is_alive():
@@ -880,12 +934,9 @@ class FocusController(object):
             with self._lock:
                 if gen != self._search_gen or not self._search_on:
                     return  # stopped by the sliders, or a newer search is on its way
-                if step.done:
-                    self._search_on = False
-            if step.done and hasattr(self._search, 'table'):
-                logger.info('Focus: tune ladder (%s)\n%s', step.message, self._search.table())
-            if self._move_to(step):
-                self._search_progress(step)
+            if step.done:
+                self._settled(step)
+            self._go(step)
 
     # -- the worker ------------------------------------------------------------------------------------------------
 

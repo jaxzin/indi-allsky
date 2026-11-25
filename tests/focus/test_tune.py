@@ -8,6 +8,7 @@ from indi_allsky.focus.exposure_search import MSG_BRIGHT
 from indi_allsky.focus.exposure_search import MSG_NO_STARS
 from indi_allsky.focus.exposure_search import MSG_SHORTEST_OVER
 from indi_allsky.focus.tune import LADDER_S
+from indi_allsky.focus.tune import MSG_TUNE_REFUSED
 from indi_allsky.focus.tune import Tune
 from indi_allsky.focus.tune import count_stars
 from indi_allsky.focus.tune import ladder_exposures
@@ -91,6 +92,42 @@ def test_all_over_settles_on_the_shortest_lowest():
 def test_bright_without_stars_focuses_on_contrast():
     step, _ = run(Tune([0.1, 0.2], [None]), lambda e, g: (0, 'bright'))
     assert (step.exposure, step.message) == (0.1, MSG_BRIGHT)
+
+
+def test_a_refused_point_is_skipped_and_the_tune_goes_on():
+    tune = Tune([0.1, 0.2, 0.4], [None])
+    tune.first()
+    tune.step(3, 'dark')
+    step = tune.fail()                      # the camera refused 0.2 s
+    assert (step.exposure, step.done) == (0.4, False)
+    step = tune.step(20, 'dark')
+    assert step.done and step.exposure == 0.4  # the refused point never wins
+    assert tune.table().splitlines()[2].split()[:4] == ['0.2', '-', '-', 'failed']
+
+
+def test_a_refused_last_point_still_settles():
+    tune = Tune([0.1, 0.2], [None])
+    tune.first()
+    tune.step(20, 'dark')
+    step = tune.fail()
+    assert step.done and step.exposure == 0.1
+
+
+def test_every_point_refused_keeps_the_settings():
+    tune = Tune([0.1, 0.2], [None])
+    tune.first()
+    tune.fail()
+    step = tune.fail()
+    assert step.done and step.exposure is None and step.message == MSG_TUNE_REFUSED
+
+
+def test_all_over_after_a_refusal_settles_on_a_point_that_was_taken():
+    tune = Tune([0.1, 0.2], [150, 300])
+    tune.first()
+    tune.fail()                             # 0.1 s at gain 150 refused
+    tune.step(0, 'over')                    # 0.1 s at gain 300
+    step = tune.step(0, 'over')             # 0.2 s at gain 150; 0.2 s at 300 is then dead
+    assert step.done and (step.exposure, step.gain, step.message) == (0.1, 300, MSG_SHORTEST_OVER)
 
 
 def test_progress_counts_the_points():

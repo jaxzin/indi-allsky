@@ -868,7 +868,7 @@ def test_frame_from_before_a_region_change_is_skipped(session, source, epoch):
     assert not [m for m in page.drain() if m[0] == 'json' and m[1].get('kind') == 'reading']
 
 
-def test_source_error_on_a_command_ends_the_session(session, source):
+def test_source_error_with_no_way_back_ends_the_session(session, source):
     ctrl, page = session
 
     def broken(exposure, gain):
@@ -878,6 +878,54 @@ def test_source_error_on_a_command_ends_the_session(session, source):
     ctrl.handle(page.cid, {'kind': 'set_camera', 'exposure': 4.0, 'gain': 1})
     assert not ctrl.active
     assert page.json('ended')['reason'] == 'failed'
+
+
+def _refuse(source, *exposures):
+    """The camera refuses these exposures (and takes everything else, including the way back)."""
+    def set_camera(exposure, gain):
+        source.calls.append(('set_camera', exposure, gain))
+        if any(math.isclose(exposure, e) for e in exposures):
+            raise RuntimeError('LIMITS_PREVIEW_FPS went to Alert')
+    source.set_camera = set_camera
+
+
+def test_a_refused_set_camera_goes_back_and_the_session_goes_on(session, source):
+    ctrl, page = session
+    _refuse(source, 4.0)
+    ctrl.handle(page.cid, {'kind': 'set_camera', 'exposure': 4.0, 'gain': 100.0, 'cmd_id': 7})
+    err = page.json('error')
+    assert err['command'] == 'set_camera' and err['cmd_id'] == 7
+    assert err['message'] == 'The camera did not take 4 s at gain 100. It is back on 2 s at gain 100.'
+    assert source.calls[-2:] == [('set_camera', 4.0, 100.0), ('set_camera', 2.0, 100.0)]
+    assert ctrl.active and (ctrl.exposure, ctrl.gain) == (2.0, 100.0)
+    assert page.json('mode')['exposure'] == 2.0  # the sliders snap back
+
+
+def test_a_refused_tune_point_is_skipped_and_the_tune_goes_on(connect, make, source):
+    cid, page = connect()
+    _refuse(source, 0.2)
+    ctrl = _tuned(make, exposures=(0.1, 0.2, 0.4))
+    ctrl.begin(cid)
+    page.json('progress', what='tune')
+    source.frames.put(raw_frame((), exposure=0.1))
+    step = page.json('progress', what='tune', pump=ctrl.service)
+    assert step['message'] == 'Tuning: 3 of 3 · 0.4 s' and step['done'] is False
+    assert source.calls[-3:] == [('set_camera', 0.2, 100.0), ('set_camera', 0.1, 100.0), ('set_camera', 0.4, 100.0)]
+    assert ctrl.active
+    source.frames.put(raw_frame(GRID, exposure=0.4, t_end=1003.0))
+    assert page.json('progress', what='tune', pump=ctrl.service)['message'] == 'Tuned: 0.4 s · 16 stars.'
+
+
+def test_a_refused_search_step_stops_the_search(connect, make, source):
+    cid, page = connect()
+    _refuse(source, 2.0)
+    ctrl = make(exposure=1.0, search=lambda e, g, lim: ExposureSearch(0.001, 15.0, e))
+    ctrl.begin(cid)
+    source.frames.put(raw_frame((), exposure=1.0))
+    step = page.json('progress', what='exposure_search', pump=ctrl.service)
+    assert step['done'] is True
+    assert step['message'] == 'The camera did not take 2 s at gain 100. It is back on 1 s at gain 100.'
+    assert ctrl.active and ctrl.exposure == 1.0
 
 
 def test_service_start_that_fails_returns_false(link, connect, source):
