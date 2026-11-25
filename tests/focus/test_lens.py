@@ -401,6 +401,32 @@ def test_inside_move_true_only_inside_one_outward_leg(rig):
     assert lens.inside_move(T0 + 1, T0 + 2) is False
 
 
+def test_inside_move_answers_while_the_leg_is_still_running(rig):
+    lens, driver, clock, changes = rig
+    seen = {}
+
+    def ask(n):
+        if n == 50:
+            # Paced at 10 steps/s, the frame ending now is past the latest step sample.
+            seen['mid'] = lens.inside_move(clock.t - 0.2, clock.t)
+            seen['early'] = lens.inside_move(clock.t - 60, clock.t)
+
+    go(lens, 30)
+    driver.hook = ask
+    go(lens, 130, scan=True, max_rate=10.0)
+    assert seen == {'mid': True, 'early': False}
+
+
+def test_paced_cannot_stop_driver_holds_position_through_the_pause():
+    lens, driver, clock, changes = make(speed=14.0, can_stop=False)
+    try:
+        go(lens, 20, max_rate=5.0)                    # pieces of 5 steps, each 0.36 s, then a pause to 1 s
+        assert lens.position_at(T0 + 0.7) == pytest.approx(5)
+        assert lens.position_at(T0 + 1.0) == pytest.approx(5)
+    finally:
+        lens.close()
+
+
 def test_max_rate_paces_the_motor(rig):
     lens, driver, clock, changes = rig
     go(lens, 20)

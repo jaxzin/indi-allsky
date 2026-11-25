@@ -161,10 +161,14 @@ class Lens:
 
     def inside_move(self, t0: float, t1: float) -> bool:
         """True when [t0, t1] lies wholly inside one outward leg of one move: at or after its first logged
-        step, at or before its last (the latest so far if the leg is still running)."""
+        step, at or before its last (up to now while the leg is still running)."""
         with self._lock:
+            now = self._clock()
             for leg in self._legs:
-                if leg.direction > 0 and leg.first is not None and leg.first <= t0 and t1 <= leg.last:
+                if leg.direction <= 0 or leg.first is None:
+                    continue
+                end = max(now, leg.last) if leg.open else leg.last
+                if leg.first <= t0 and t1 <= end:
                     return True
             return False
 
@@ -355,6 +359,9 @@ class Lens:
                 moved = 0
                 while moved != delta and not self._stop_evt.is_set():
                     k = direction * min(piece, abs(delta - moved))
+                    if moved:
+                        with self._lock:   # the piece's start, so position_at holds through a pacing pause
+                            self._log(self._clock(), start_pos + moved)
                     got = int(self._driver.move_steps(k, None))
                     moved += got
                     if got:
