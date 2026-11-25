@@ -136,6 +136,7 @@ from .youtube_views import YoutubeRevokeAuthView
 
 from .focus_views import WsFocusView
 from .focus_views import focus_address
+from .focus_views import focus_session_running
 
 from ..focus.link import probe as focus_link_probe
 from ..focus.rigs import decide
@@ -2879,6 +2880,8 @@ class ConfigView(FormView):
             'FOCUSER__GPIO_PIN_3'            : self.indi_allsky_config.get('FOCUSER', {}).get('GPIO_PIN_3', 'D27'),
             'FOCUSER__GPIO_PIN_4'            : self.indi_allsky_config.get('FOCUSER', {}).get('GPIO_PIN_4', 'D22'),
             'FOCUSER__I2C_ADDRESS'           : self.indi_allsky_config.get('FOCUSER', {}).get('I2C_ADDRESS', '0x60'),
+            'FOCUSER__TRAVEL_LIMIT_DEGREES'  : self.indi_allsky_config.get('FOCUSER', {}).get('TRAVEL_LIMIT_DEGREES', 360),
+            'FOCUSER__SLACK_DEGREES'         : self.indi_allsky_config.get('FOCUSER', {}).get('SLACK_DEGREES', 30),
             'DEW_HEATER__CLASSNAME'          : self.indi_allsky_config.get('DEW_HEATER', {}).get('CLASSNAME', ''),
             'DEW_HEATER__I2C_ADDRESS'        : self.indi_allsky_config.get('DEW_HEATER', {}).get('I2C_ADDRESS', '0x10'),
             'DEW_HEATER__PIN_1'              : self.indi_allsky_config.get('DEW_HEATER', {}).get('PIN_1', 'D12'),
@@ -3962,6 +3965,8 @@ class AjaxConfigView(BaseView):
         self.indi_allsky_config['FOCUSER']['GPIO_PIN_3']                = str(request.json['FOCUSER__GPIO_PIN_3'])
         self.indi_allsky_config['FOCUSER']['GPIO_PIN_4']                = str(request.json['FOCUSER__GPIO_PIN_4'])
         self.indi_allsky_config['FOCUSER']['I2C_ADDRESS']               = str(request.json['FOCUSER__I2C_ADDRESS'])
+        self.indi_allsky_config['FOCUSER']['TRAVEL_LIMIT_DEGREES']      = int(request.json['FOCUSER__TRAVEL_LIMIT_DEGREES'])
+        self.indi_allsky_config['FOCUSER']['SLACK_DEGREES']             = int(request.json['FOCUSER__SLACK_DEGREES'])
         self.indi_allsky_config['DEW_HEATER']['CLASSNAME']              = str(request.json['DEW_HEATER__CLASSNAME'])
         self.indi_allsky_config['DEW_HEATER']['I2C_ADDRESS']            = str(request.json['DEW_HEATER__I2C_ADDRESS'])
         self.indi_allsky_config['DEW_HEATER']['PIN_1']                  = str(request.json['DEW_HEATER__PIN_1'])
@@ -7721,6 +7726,14 @@ class AjaxFocusControllerView(BaseView):
         if not self.verify_admin_network():
             json_data = {
                 'focuser_error' : ['Request not from admin network (flask.json)'],
+            }
+            return jsonify(json_data), 400
+
+
+        if focus_session_running():
+            # capture owns the motor while a focus session runs
+            json_data = {
+                'focuser_error' : ['A focus session is running'],
             }
             return jsonify(json_data), 400
 

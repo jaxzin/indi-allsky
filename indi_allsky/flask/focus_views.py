@@ -14,6 +14,7 @@ Message bodies and request headers are never logged (spec section 12); errors lo
 
 import json
 import threading
+import time
 
 from flask import request
 from flask import current_app as app
@@ -49,6 +50,38 @@ _FINAL_KINDS = ('ended', 'refused')
 
 def focus_address():
     return app.config.get('INDI_ALLSKY_FOCUS_ADDRESS', DEFAULT_ADDRESS)
+
+
+SESSION_CHECK_TIMEOUT_S = 1.0
+
+
+def focus_session_running(path=None, timeout=SESSION_CHECK_TIMEOUT_S) -> bool:
+    """True when capture says a focus session runs. Used to keep other motor commands off the lens.
+
+    Joins as a page without controls for a moment and reads the first `state`. A missing link, or no answer
+    within the timeout, counts as no session: a running session services the link several times a second.
+    """
+    link = LinkClient(path or focus_address(), timeout=timeout)
+    try:
+        link.connect(hello={'controls': False})
+    except LinkUnavailable:
+        return False
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            msg = link.recv(timeout=remaining)
+            if msg is None:
+                return False
+            what, body = msg
+            if what == 'json' and isinstance(body, dict) and body.get('kind') == 'state':
+                return body.get('session') == 'active'
+    except LinkUnavailable:
+        return False
+    finally:
+        link.close()
 
 
 def _encode(obj):
