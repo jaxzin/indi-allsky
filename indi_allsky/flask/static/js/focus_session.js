@@ -172,14 +172,14 @@
         };
     }
 
-    // The step bar's fill (0-100) for a tune or pick progress message; null hides the bar. The tune's point N is
-    // being taken, so N - 1 are done; a pick frame's message arrives once that frame is in.
     // An exposure tune or search holds the lens still: a move mid-tune spoils the exposures it compares (capture
     // refuses one too). `o`: {tuning, searching}.
     function tuneHoldsLens(o) {
         return !!(o.tuning || o.searching);
     }
 
+    // The step bar's fill (0-100) for a tune or pick progress message; null hides the bar. The tune's point N is
+    // being taken, so N - 1 are done; a pick frame's message arrives once that frame is in.
     function stepBar(msg) {
         if (!msg || msg.done === true || !(msg.of > 0)) {
             return null;
