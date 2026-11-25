@@ -245,6 +245,21 @@ def test_new_page_has_the_live_view_and_its_script(page):
     assert 'aria-label="Star size against lens position"' in html
 
 
+def test_the_focus_controls_have_a_small_heading(page):
+    page.link_up()
+    page.config['FOCUSER'] = {'CLASSNAME': 'focuser_x'}
+
+    status, html = page.get()
+
+    assert '<div class="fs-ctl" role="group" aria-labelledby="fs-ctl-h">' in html
+    assert '<h3 id="fs-ctl-h" class="fs-ctl-h">Focus controls</h3>' in html
+    group = html.split('id="fs-ctl-h"', 1)[1]
+    assert group.index('id="fs-coarse-in"') < group.index('id="fs-af-btn"')
+
+    status, html = page.get(remote_addr=OUTSIDE_IP)
+    assert 'Focus controls' not in html  # a watcher has none
+
+
 def test_new_page_without_motor_has_the_trace(page):
     page.link_up()
 

@@ -79,6 +79,9 @@
     .fs-value .fs-unit { font-size: 1.1rem; opacity: 0.6; }
     .fs-value.fs-dim, .fs-sub.fs-dim { opacity: 0.35; }
     .fs-sub { font-size: 0.85rem; }
+    .fs-ctl { display: flex; flex-direction: column; gap: 0.5rem; }
+    .fs-ctl-h { margin: 0; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
+                color: color-mix(in oklab, var(--color-base-content) 60%, transparent); }
     .fs-slider label { display: block; font-size: 0.85rem; margin-top: 6px; }
     .fs-slider input[type=range] { width: 100%; }
     .fs-stars-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 220px; overflow: auto; }
@@ -260,6 +263,8 @@
                     {% endif %}
                 </div>
                 {% if can_start %}
+                <div class="fs-ctl" role="group" aria-labelledby="fs-ctl-h">
+                <h3 id="fs-ctl-h" class="fs-ctl-h">Focus controls</h3>
                 <div class="fs-nudge" role="group" aria-label="Move the lens">
                     <button type="button" id="fs-coarse-in" class="tw:btn tw:btn-sm" aria-label="Inward, a big step" title="Inward, a big step">&#x25C0;&#x25C0;</button>
                     <button type="button" id="fs-fine-in" class="tw:btn tw:btn-sm" aria-label="Inward, a small step" title="Inward, a small step">&#x25C0;</button>
@@ -269,6 +274,7 @@
                 <div class="fs-lens-btns">
                     <button type="button" id="fs-af-save" class="tw:btn tw:btn-primary" hidden>Save autofocus results</button>
                     <button type="button" id="fs-af-btn" class="tw:btn tw:btn-primary" disabled><span class="fs-label">Autofocus</span></button>
+                </div>
                 </div>
                 {% endif %}
             </div>
