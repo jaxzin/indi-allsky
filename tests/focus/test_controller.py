@@ -649,6 +649,19 @@ def test_lens_commands_without_motor(session):
         assert err['command'] == msg['kind'] and err['message'] == controller_mod.MSG_NO_MOTOR
 
 
+def test_lens_commands_wait_for_the_tune(connect, source, link, closers):
+    # a lens moved mid-tune would spoil the exposures it compares
+    ctrl, page, lens, clock = _lens_session(connect, source, link, closers)
+    with ctrl._lock:
+        ctrl._search_on = True
+    for msg in ({'kind': 'move_to', 'target': 5, 'cmd_id': 1}, {'kind': 'nudge', 'steps': 5, 'cmd_id': 2},
+                {'kind': 'back', 'cmd_id': 3}, {'kind': 'autofocus', 'cmd_id': 4}):
+        ctrl.handle(page.cid, msg)
+        err = page.json('error', pump=ctrl.service)
+        assert err['command'] == msg['kind'] and err['message'] == controller_mod.MSG_SEARCH_BUSY
+    assert lens.state.position == 0 and not lens.state.moving
+
+
 def test_back_without_previous(connect, source, link, closers):
     ctrl, page, lens, clock = _lens_session(connect, source, link, closers)
     ctrl.handle(page.cid, {'kind': 'back', 'cmd_id': 3})

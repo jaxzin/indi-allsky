@@ -174,6 +174,12 @@
 
     // The step bar's fill (0-100) for a tune or pick progress message; null hides the bar. The tune's point N is
     // being taken, so N - 1 are done; a pick frame's message arrives once that frame is in.
+    // An exposure tune or search holds the lens still: a move mid-tune spoils the exposures it compares (capture
+    // refuses one too). `o`: {tuning, searching}.
+    function tuneHoldsLens(o) {
+        return !!(o.tuning || o.searching);
+    }
+
     function stepBar(msg) {
         if (!msg || msg.done === true || !(msg.of > 0)) {
             return null;
@@ -560,7 +566,7 @@
     var pure = {
         signed: signed, fitModel: fitModel, drawableFit: drawableFit, motorInfo: motorInfo,
         autofocusEstimate: autofocusEstimate, autofocusLabel: autofocusLabel, graphTarget: graphTarget,
-        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, stepHelp: stepHelp, stepBar: stepBar, startButton: startButton, autofocusRows: autofocusRows,
+        graphTop: graphTop, fadeColor: fadeColor, sessionSteps: sessionSteps, stepHelp: stepHelp, stepBar: stepBar, tuneHoldsLens: tuneHoldsLens, startButton: startButton, autofocusRows: autofocusRows,
         secondsLeft: secondsLeft, stageWords: stageWords,
         pendingDropKind: pendingDropKind, pendingPicture: pendingPicture, pendingSpins: pendingSpins,
         pendingAnswered: pendingAnswered,
@@ -1852,7 +1858,7 @@
         var L = S.lens;
         var busy = lensBusy();
         var ready = lensOk() && S.controls;
-        var waitMove = moveWaiting();
+        var waitMove = moveWaiting() || tuneHoldsLens(S);  // the lens holds still for the tune too
         Object.keys(NUDGES).forEach(function (id) {
             var b = $id(id);
             b.disabled = !ready || busy || waitMove;
@@ -1896,7 +1902,7 @@
     }
 
     function lensCommand(msg, btn) {
-        if (!lensOk() || lensBusy() || moveWaiting()) {
+        if (!lensOk() || lensBusy() || moveWaiting() || tuneHoldsLens(S)) {
             return;
         }
         command(msg, 'motor', btn);
@@ -1984,7 +1990,7 @@
     }
 
     function canDrag() {
-        return S.controls && lensOk() && !lensBusy() && !moveWaiting();
+        return S.controls && lensOk() && !lensBusy() && !moveWaiting() && !tuneHoldsLens(S);
     }
 
     // Click or drag: the lens moves when you let go (spec 6.7), never during the drag.

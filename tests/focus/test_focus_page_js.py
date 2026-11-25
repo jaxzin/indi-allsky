@@ -412,3 +412,10 @@ def test_pending_buttons_spin_until_capture_answers():
               ' b.length, h.pendingPicture(b).id, h.pendingDropKind(p, "stop").length]));')
 
     assert got == [True, ['motor', 'stop'], False, 3, 3, 2]
+
+
+def test_the_tune_holds_the_lens_controls():
+    got = run('console.log(JSON.stringify([h.tuneHoldsLens({tuning: true, searching: false}),'
+              ' h.tuneHoldsLens({tuning: false, searching: true}), h.tuneHoldsLens({tuning: false, searching: false})]));')
+
+    assert got == [True, True, False]

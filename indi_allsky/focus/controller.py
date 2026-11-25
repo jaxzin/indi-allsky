@@ -941,6 +941,11 @@ class FocusController(object):
         if self._cancel is not None:
             self._error(cid, command, MSG_CANCELLING, cmd_id)
             return False
+        with self._lock:
+            searching = self._search_on
+        if searching:  # a move mid-tune would spoil the exposures it compares
+            self._error(cid, command, MSG_SEARCH_BUSY, cmd_id)
+            return False
         if self.lens.state.moving:
             self._error(cid, command, MSG_LENS_BUSY, cmd_id)
             return False
