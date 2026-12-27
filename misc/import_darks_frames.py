@@ -126,6 +126,12 @@ class ImportDarkFrames(object):
                 pass
 
 
+            # a sensor profile, its mask and the frames of an interrupted profile run are not dark frames
+            if frame.name.startswith(('profile_', 'profilemask_')) or frame.parent.name.startswith('.profile-'):
+                logger.warning('File belongs to a sensor profile')
+                continue
+
+
             try:
                 hdulist = fits.open(frame)
                 #logger.warning('Headers: %s', hdulist[0].header)

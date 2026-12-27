@@ -29,6 +29,7 @@ from indi_allsky.flask.models import IndiAllSkyDbRawImageTable
 from indi_allsky.flask.models import IndiAllSkyDbFitsImageTable
 from indi_allsky.flask.models import IndiAllSkyDbBadPixelMapTable
 from indi_allsky.flask.models import IndiAllSkyDbDarkFrameTable
+from indi_allsky.flask.models import IndiAllSkyDbSensorProfileTable
 from indi_allsky.flask.models import IndiAllSkyDbVideoTable
 from indi_allsky.flask.models import IndiAllSkyDbMiniVideoTable
 from indi_allsky.flask.models import IndiAllSkyDbKeogramTable
@@ -130,6 +131,20 @@ class ValidateDatabaseEntries(object):
             if not d.validateFile():
                 #logger.warning('Entry not found on filesystem: %s', d.filename)
                 darkframe_notfound_list.append(d)
+
+
+        ### Sensor profiles
+        sensorprofile_entries = IndiAllSkyDbSensorProfileTable.query\
+            .order_by(IndiAllSkyDbSensorProfileTable.createDate.asc())
+
+
+        logger.info('Searching %d sensor profiles...', sensorprofile_entries.count())
+
+        sensorprofile_notfound_list = list()
+        for s in sensorprofile_entries:
+            if not s.validateFile():
+                #logger.warning('Entry not found on filesystem: %s', s.filename)
+                sensorprofile_notfound_list.append(s)
 
 
         ### Videos
@@ -264,6 +279,7 @@ class ValidateDatabaseEntries(object):
         logger.warning('FITS Images not found: %d', len(fits_image_notfound_list))
         logger.warning('Bad pixel maps not found: %d', len(badpixelmap_notfound_list))
         logger.warning('Dark frames not found: %d', len(darkframe_notfound_list))
+        logger.warning('Sensor profiles not found: %d', len(sensorprofile_notfound_list))
         logger.warning('Videos not found: %d', len(video_notfound_list))
         logger.warning('Mini Videos not found: %d', len(mini_video_notfound_list))
         logger.warning('Keograms not found: %d', len(keogram_notfound_list))
@@ -306,6 +322,11 @@ class ValidateDatabaseEntries(object):
         if len(darkframe_notfound_list):
             logger.warning('Removing %d missing dark frame entries', len(darkframe_notfound_list))
             [db.session.delete(d) for d in darkframe_notfound_list]
+
+
+        if len(sensorprofile_notfound_list):
+            logger.warning('Removing %d missing sensor profile entries', len(sensorprofile_notfound_list))
+            [db.session.delete(s) for s in sensorprofile_notfound_list]
 
 
         if len(video_notfound_list):

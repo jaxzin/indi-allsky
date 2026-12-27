@@ -39,9 +39,12 @@ from .overlay.moonOverlay import IndiAllSkyMoonOverlay
 from .overlay.lightgraphOverlay import IndiAllSkyLightgraphOverlay
 from .overlay.imageOverlay import IndiAllSkyImageOverlay
 
+from .sensor_profile import DARK_LAYERS, SensorProfile, camera_settings
+
 from .flask.miscDb import miscDb
 from .flask.models import IndiAllSkyDbBadPixelMapTable
 from .flask.models import IndiAllSkyDbDarkFrameTable
+from .flask.models import IndiAllSkyDbSensorProfileTable
 from .flask.models import IndiAllSkyDbTleDataTable
 from .flask.models import NotificationCategory
 
@@ -782,6 +785,11 @@ class ImageProcessor(object):
             raise Exception('Unsupported image type: {0:s}'.format(image_type))
 
 
+        if self.config.get('IMAGE_CALIBRATE_DARK_PROFILE') and self.config.get('CCD_TEMP_SCRIPT'):
+            # the sensor profile was measured with the temperatures of the script, not those of the camera
+            hdulist[0].header['CCD-TEMP'] = self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP]
+
+
         # Override these
         hdulist[0].header['OBJECT'] = 'AllSky'
         hdulist[0].header['TELESCOP'] = 'indi-allsky'
@@ -1297,10 +1305,96 @@ class ImageProcessor(object):
                 i_ref.hdulist[0].data = cv2.subtract(i_ref.hdulist[0].data, manual_offset_scaled)
 
 
+    @staticmethod
+    def _usable_temperature(value):
+        try:
+            temperature = float(value)
+        except (TypeError, ValueError):
+            return None
+        return temperature if -100.0 <= temperature <= 100.0 else None
+
+
+    def _dark_from_profile(self, i_ref):
+        """Find a dark for exactly the settings of a picture: a database entry, or else a calculated dark.
+
+        A real dark comes first.  Both are None if there is no such dark and none can be calculated.
+        """
+        data = i_ref.hdulist[0].data
+        header = i_ref.hdulist[0].header
+
+        # the header has the temperature of this picture, also when it is processed again later
+        temperature = self._usable_temperature(header.get('CCD-TEMP'))
+        if temperature is None:
+            temperature = self._usable_temperature(self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP])
+        if temperature is None:
+            logger.warning('Cannot calculate a dark: the camera temperature is unknown')
+            return None, None
+
+        real_darks = IndiAllSkyDbDarkFrameTable.query\
+            .filter(IndiAllSkyDbDarkFrameTable.camera_id == i_ref.camera_id)\
+            .filter(IndiAllSkyDbDarkFrameTable.active == sa_true())\
+            .filter(IndiAllSkyDbDarkFrameTable.bitdepth == i_ref.image_bitpix)\
+            .filter(IndiAllSkyDbDarkFrameTable.binmode == i_ref.binning)\
+            .filter(IndiAllSkyDbDarkFrameTable.gain.between(i_ref.gain - 0.01, i_ref.gain + 0.01))\
+            .filter(IndiAllSkyDbDarkFrameTable.exposure == i_ref.exposure)\
+            .filter(IndiAllSkyDbDarkFrameTable.temp.between(temperature - 1.0, temperature + 1.0))\
+            .order_by(IndiAllSkyDbDarkFrameTable.createDate.desc())\
+            .all()
+
+        # sort is stable, the newest of equally close darks comes first
+        for dark_entry in sorted(real_darks, key=lambda d: abs(d.temp - temperature)):
+            if Path(dark_entry.getFilesystemPath()).exists():
+                logger.info('Matched dark with the same settings: %s', dark_entry.filename)
+                return dark_entry, None
+
+        entry = IndiAllSkyDbSensorProfileTable.query\
+            .filter(IndiAllSkyDbSensorProfileTable.camera_id == i_ref.camera_id)\
+            .filter(IndiAllSkyDbSensorProfileTable.active == sa_true())\
+            .filter(IndiAllSkyDbSensorProfileTable.bitdepth == i_ref.image_bitpix)\
+            .filter(IndiAllSkyDbSensorProfileTable.binmode == i_ref.binning)\
+            .order_by(IndiAllSkyDbSensorProfileTable.createDate.desc(), IndiAllSkyDbSensorProfileTable.id.desc())\
+            .first()
+        if entry is None:
+            logger.warning('Cannot calculate a dark: no sensor profile')
+            return None, None
+
+        path = entry.getFilesystemPath()
+        try:
+            profile = SensorProfile.read(path, layers=DARK_LAYERS)
+        except (OSError, KeyError, TypeError, ValueError) as e:
+            logger.error('Cannot calculate a dark: %s: %s', path, str(e))
+            return None, None
+
+        reason = profile.mismatch(shape=data.shape, **camera_settings(header, i_ref.image_bitpix, i_ref.binning))
+        if reason is not None:
+            logger.warning('Cannot calculate a dark: %s: %s', path, reason)
+            return None, None
+
+        try:
+            dark = profile.dark(i_ref.exposure, i_ref.gain, temperature)
+        except ValueError as e:
+            logger.warning('Cannot calculate a dark: %s', str(e))
+            return None, None
+
+        logger.info('Calculated dark: %0.6fs gain %0.3f %0.1fc from %s', i_ref.exposure, i_ref.gain, temperature, path)
+        if data.dtype.kind == 'u':
+            numpy.rint(dark, out=dark)
+            numpy.clip(dark, 0, numpy.iinfo(data.dtype).max, out=dark)
+            dark = dark.astype(data.dtype)
+        return None, dark
+
+
     def _apply_calibration(self, i_ref):
         from astropy.io import fits
 
         data = i_ref.hdulist[0].data
+        dark_frame_entry = None
+
+        if self.config.get('IMAGE_CALIBRATE_DARK_PROFILE'):
+            dark_frame_entry, calculated_dark = self._dark_from_profile(i_ref)
+            if calculated_dark is not None:
+                # the bad pixel maps belong to the darks of the library
+                return self._subtract_dark(i_ref, calculated_dark)
 
         if self.config.get('IMAGE_CALIBRATE_BPM'):
             # pick a bad pixel map that is closest to the exposure and temperature
@@ -1356,29 +1450,9 @@ class ImageProcessor(object):
             bpm_entry = None
 
 
-        # pick a dark frame that is closest to the exposure and temperature
-        logger.info('Searching for dark frame: gain %0.3f, exposure >= %0.1f, temp >= %0.1fc', i_ref.gain, i_ref.exposure, self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP])
-        dark_frame_entry = IndiAllSkyDbDarkFrameTable.query\
-            .filter(IndiAllSkyDbDarkFrameTable.camera_id == i_ref.camera_id)\
-            .filter(IndiAllSkyDbDarkFrameTable.active == sa_true())\
-            .filter(IndiAllSkyDbDarkFrameTable.bitdepth == i_ref.image_bitpix)\
-            .filter(IndiAllSkyDbDarkFrameTable.binmode == i_ref.binning)\
-            .filter(IndiAllSkyDbDarkFrameTable.gain >= i_ref.gain)\
-            .filter(IndiAllSkyDbDarkFrameTable.exposure >= i_ref.exposure)\
-            .filter(IndiAllSkyDbDarkFrameTable.temp >= self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP])\
-            .filter(IndiAllSkyDbDarkFrameTable.temp <= (self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP] + self.dark_temperature_range))\
-            .order_by(
-                IndiAllSkyDbDarkFrameTable.gain.asc(),
-                IndiAllSkyDbDarkFrameTable.exposure.asc(),
-                IndiAllSkyDbDarkFrameTable.temp.asc(),
-                IndiAllSkyDbDarkFrameTable.createDate.desc(),
-            )\
-            .first()
-
-        if not dark_frame_entry:
-            #logger.warning('Temperature matched dark not found: %0.2fc', self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP])
-
-            # pick a dark frame that matches the exposure at the hightest temperature found
+        if dark_frame_entry is None:
+            # pick a dark frame that is closest to the exposure and temperature
+            logger.info('Searching for dark frame: gain %0.3f, exposure >= %0.1f, temp >= %0.1fc', i_ref.gain, i_ref.exposure, self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP])
             dark_frame_entry = IndiAllSkyDbDarkFrameTable.query\
                 .filter(IndiAllSkyDbDarkFrameTable.camera_id == i_ref.camera_id)\
                 .filter(IndiAllSkyDbDarkFrameTable.active == sa_true())\
@@ -1386,27 +1460,48 @@ class ImageProcessor(object):
                 .filter(IndiAllSkyDbDarkFrameTable.binmode == i_ref.binning)\
                 .filter(IndiAllSkyDbDarkFrameTable.gain >= i_ref.gain)\
                 .filter(IndiAllSkyDbDarkFrameTable.exposure >= i_ref.exposure)\
+                .filter(IndiAllSkyDbDarkFrameTable.temp >= self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP])\
+                .filter(IndiAllSkyDbDarkFrameTable.temp <= (self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP] + self.dark_temperature_range))\
                 .order_by(
                     IndiAllSkyDbDarkFrameTable.gain.asc(),
                     IndiAllSkyDbDarkFrameTable.exposure.asc(),
-                    IndiAllSkyDbDarkFrameTable.temp.desc(),
+                    IndiAllSkyDbDarkFrameTable.temp.asc(),
                     IndiAllSkyDbDarkFrameTable.createDate.desc(),
                 )\
                 .first()
 
-
             if not dark_frame_entry:
-                logger.warning(
-                    'Dark not found: ccd%d %dbit %0.6fs gain %0.3f bin %d %0.2fc',
-                    i_ref.camera_id,
-                    i_ref.image_bitpix,
-                    float(i_ref.exposure),
-                    i_ref.gain,
-                    i_ref.binning,
-                    self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP],
-                )
+                #logger.warning('Temperature matched dark not found: %0.2fc', self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP])
 
-                raise CalibrationNotFound('Dark not found')
+                # pick a dark frame that matches the exposure at the hightest temperature found
+                dark_frame_entry = IndiAllSkyDbDarkFrameTable.query\
+                    .filter(IndiAllSkyDbDarkFrameTable.camera_id == i_ref.camera_id)\
+                    .filter(IndiAllSkyDbDarkFrameTable.active == sa_true())\
+                    .filter(IndiAllSkyDbDarkFrameTable.bitdepth == i_ref.image_bitpix)\
+                    .filter(IndiAllSkyDbDarkFrameTable.binmode == i_ref.binning)\
+                    .filter(IndiAllSkyDbDarkFrameTable.gain >= i_ref.gain)\
+                    .filter(IndiAllSkyDbDarkFrameTable.exposure >= i_ref.exposure)\
+                    .order_by(
+                        IndiAllSkyDbDarkFrameTable.gain.asc(),
+                        IndiAllSkyDbDarkFrameTable.exposure.asc(),
+                        IndiAllSkyDbDarkFrameTable.temp.desc(),
+                        IndiAllSkyDbDarkFrameTable.createDate.desc(),
+                    )\
+                    .first()
+
+
+                if not dark_frame_entry:
+                    logger.warning(
+                        'Dark not found: ccd%d %dbit %0.6fs gain %0.3f bin %d %0.2fc',
+                        i_ref.camera_id,
+                        i_ref.image_bitpix,
+                        float(i_ref.exposure),
+                        i_ref.gain,
+                        i_ref.binning,
+                        self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP],
+                    )
+
+                    raise CalibrationNotFound('Dark not found')
 
 
         if bpm_entry:
@@ -1440,6 +1535,12 @@ class ImageProcessor(object):
         else:
             master_dark = dark
 
+
+        return self._subtract_dark(i_ref, master_dark)
+
+
+    def _subtract_dark(self, i_ref, master_dark):
+        data = i_ref.hdulist[0].data
 
         master_dark_height, master_dark_width = master_dark.shape[:2]
 
