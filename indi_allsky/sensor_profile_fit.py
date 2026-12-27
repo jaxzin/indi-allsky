@@ -20,6 +20,8 @@ SKY_LIMIT = 5.0             # times the sky noise: a smaller jump or miss disapp
 NOISE_LIMIT = 5.0           # times a pixel's own noise: a miss or a hit
 FULL_FRACTION = 0.98
 MIN_WARM_PIXELS = 50
+WARM_LIMIT = 6.0            # times the read noise: warm enough to measure noise and dark rates
+ENERGY_LIMIT = 9.0          # times the read noise: warm enough to follow with temperature
 
 # Jump, in units of its own noise, that a steady pixel passes once in a million
 FLICKER_FRAMES = (10, 20, 40, 60, 120, 300)
@@ -120,7 +122,8 @@ def _fit_energy(dark_set, offset_set, height, strip, full):
         data, raw = dark_set.rows(start, stop, scaled=False)
         base = numpy.median(offset_set.rows(start, stop, scaled=False)[0], axis=0)
         middle = numpy.median(data, axis=0)
-        use = (middle > 3000) & (raw.max(axis=0) < full)
+        read_noise = numpy.sqrt(numpy.median(data.var(axis=0, ddof=1)[middle <= 0]))
+        use = (middle > ENERGY_LIMIT * read_noise) & (raw.max(axis=0) < full)
         signal = data[:, use] - base[use]
         # the short set holds a little of the same signal
         signal += numpy.median(signal, axis=0) * dark_set.short_share(offset_set)
@@ -135,9 +138,10 @@ def _fit_energy(dark_set, offset_set, height, strip, full):
 
 def _measure_noise(sets, reference, info, height, strip, full):
     """Read noise of each set, and counts per electron from how noise grows with level."""
-    samples = [[] for _ in range(4)]
+    samples = [None] * 4
     for s in sets:
         variances = [[] for _ in range(4)]
+        warm = [[] for _ in range(4)]
         for start, stop in _strips(height, strip):
             data, raw = s.rows(start, stop)
             variance, mean = data.var(axis=0, ddof=1), data.mean(axis=0)
@@ -148,16 +152,19 @@ def _measure_noise(sets, reference, info, height, strip, full):
                 # the median pixel has a mean of zero, so this keeps the ordinary half
                 variances[n].append(v[m <= 0])
                 if s is reference:
-                    warm = u & (m > 2000)
-                    samples[n].append(numpy.stack([v[warm], m[warm]]))
+                    warm[n].append(numpy.stack([v[u & (m > 0)], m[u & (m > 0)]]))
         bias = _median_variance_bias(s.count)
         s.read_variance = [float(numpy.median(numpy.concatenate(v))) / bias for v in variances]
+        if s is reference:
+            for n in range(4):
+                v, m = numpy.concatenate(warm[n], axis=1)
+                samples[n] = numpy.stack([v, m])[:, m > WARM_LIMIT * numpy.sqrt(s.read_variance[n])]
 
     factor = gain_factor(reference.gain, info.gain_high)
     bias = _median_variance_bias(reference.count)
     result = []
     for n in range(4):
-        v, m = numpy.concatenate(samples[n], axis=1)
+        v, m = samples[n]
         if len(v) < MIN_WARM_PIXELS:
             raise ValueError('Too few warm pixels to measure the counts per electron: use a warmer sensor')
         result.append(float(max(0.0, numpy.median((v / bias - reference.read_variance[n]) / m)) / factor))
@@ -339,7 +346,7 @@ def _rate_low(sets, means, x, is_full, low):
         a, b = max(members, key=lambda n: x[n]), min(members, key=lambda n: x[n])
         rates[side] = (means[a] - means[b]) / (x[a] - x[b])
         signal = means[a]
-        hot = (signal > 2000 * gain_factor(sets[a].gain, sets[a].info.gain_high)) & ~is_full
+        hot = (signal > WARM_LIMIT * numpy.sqrt(numpy.mean(sets[a].read_variance))) & ~is_full
         rates[side] = (rates[side], hot)
     use = rates[False][1] & rates[True][1]
     if use.sum() < MIN_WARM_PIXELS:
