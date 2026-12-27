@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from indi_allsky.sensor_profile import DQ_FULL, DQ_HOT, DQ_MISSED, DQ_UNSTABLE, SensorInfo, SensorProfile
+from indi_allsky.sensor_profile import DQ_FULL, DQ_HOT, DQ_MISSED, DQ_UNSTABLE, SensorInfo, SensorProfile, camera_settings
 
 
 SHAPE = (8, 12)
@@ -142,3 +142,19 @@ def test_merging_an_older_file_never_clears_a_flag():
     assert new.dq[0, 0] & DQ_MISSED and new.dq[2, 2] & DQ_UNSTABLE and new.dq[3, 3] & DQ_FULL and new.dq[5, 5] & DQ_UNSTABLE
     assert new.reliability[2, 2] == 0.5 and new.reliability[5, 5] == 0.25
     assert not new.dq[1, 1]
+
+
+def test_gain_scale_survives_the_file_and_converts_the_setting():
+    p = make_profile(gain_scale='linear', gain_high=600.0, switch_gain=None, gain_low=None)
+    buffer = io.BytesIO()
+    p.write(buffer)
+    buffer.seek(0)
+    again = SensorProfile.read(buffer)
+    assert again.info.gain_scale == 'linear'
+    np.testing.assert_allclose(again.dark(0, 1000, 30.0), again.offset_high, rtol=1e-5)
+
+
+def test_camera_settings_from_a_header():
+    header = fits.Header({'INSTRUME': 'Cam ', 'OFFSET': 10, 'WB_R': 55, 'WB_B': 75})
+    assert camera_settings(header, 16, 1) == dict(camera='Cam', bitdepth=16, binning=1, offset=10.0, white_balance=(55.0, 75.0))
+    assert camera_settings(fits.Header(), -32, 2) == dict(camera='', bitdepth=32, binning=2, offset=0.0, white_balance=(0.0, 0.0))
