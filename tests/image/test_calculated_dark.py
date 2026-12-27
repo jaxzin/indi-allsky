@@ -10,6 +10,7 @@ from astropy.io import fits
 from indi_allsky import constants
 from indi_allsky.exceptions import CalibrationNotFound
 from indi_allsky.flask import db
+from indi_allsky.flask.models import IndiAllSkyDbBadPixelMapTable
 from indi_allsky.flask.models import IndiAllSkyDbCameraTable
 from indi_allsky.flask.models import IndiAllSkyDbDarkFrameTable
 from indi_allsky.flask.models import IndiAllSkyDbSensorProfileTable
@@ -35,15 +36,15 @@ def library(app, tmp_path):
     db.session.add(camera)
     db.session.commit()
 
-    def dark(value, **fields):
-        path = tmp_path.joinpath('dark{0:d}.fit'.format(value))
+    def dark(value, model=IndiAllSkyDbDarkFrameTable, **fields):
+        path = tmp_path.joinpath('{0:s}{1:d}.fit'.format(model.__tablename__, value))
         fits.writeto(path, numpy.full(SHAPE, value, dtype=numpy.uint16))
         values = {
             'camera_id': camera.id, 'filename': str(path), 'bitdepth': 16, 'exposure': 10,
             'gain': 300.0, 'binmode': 1, 'temp': 20.0, 'width': SHAPE[1], 'height': SHAPE[0],
         }
         values.update(fields)
-        db.session.add(IndiAllSkyDbDarkFrameTable(**values))
+        db.session.add(model(**values))
         db.session.commit()
 
     def profile(name='profile', content=None, createDate=datetime(2026, 1, 1), offset=OFFSET, **fields):
@@ -79,7 +80,7 @@ def library(app, tmp_path):
     yield SimpleNamespace(camera=camera, dark=dark, profile=profile)
 
     db.session.rollback()
-    for model in (IndiAllSkyDbDarkFrameTable, IndiAllSkyDbSensorProfileTable):
+    for model in (IndiAllSkyDbDarkFrameTable, IndiAllSkyDbBadPixelMapTable, IndiAllSkyDbSensorProfileTable):
         model.query.filter(model.camera_id == camera.id).delete()
     db.session.delete(camera)
     db.session.commit()
@@ -171,6 +172,15 @@ def test_calculated_dark_comes_before_a_real_one_with_other_settings(library, ot
     library.profile()
     library.dark(77, **other)
     assert _subtracted(_picture(library)) == OFFSET + 100
+
+
+def test_bad_pixel_map_goes_with_a_real_dark_only(library):
+    library.profile()
+    library.dark(900, model=IndiAllSkyDbBadPixelMapTable)
+    assert _subtracted(_picture(library), IMAGE_CALIBRATE_BPM=True) == OFFSET + 100
+    library.dark(77)
+    assert _subtracted(_picture(library), IMAGE_CALIBRATE_BPM=True) == 900
+    assert _subtracted(_picture(library)) == 77
 
 
 def test_newest_active_profile_is_used(library):
