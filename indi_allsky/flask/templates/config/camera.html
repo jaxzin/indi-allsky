@@ -98,13 +98,20 @@
                     </div>
                 </div>
 
-                <!-- Exposure Periods & Timeout -->
-                <div class="tw:grid tw:grid-cols-1 md:tw:grid-cols-3 tw:gap-4 tw:py-3">
+                <!-- Exposure Periods, Night Capture Mode & Timeout -->
+                <div class="tw:grid tw:grid-cols-1 md:tw:grid-cols-4 tw:gap-4 tw:py-3">
                     <div class="tw:flex tw:flex-col tw:gap-1">
                         <span class="tw:text-[0.625rem] tw:font-bold tw:uppercase tw:tracking-wider tw:text-base-content/80">{{ form_config.EXPOSURE_PERIOD.label.text }}</span>
                         {{ form_config.EXPOSURE_PERIOD(class='tw:input tw:input-bordered tw:input-sm tw:h-11 tw:bg-base-100 tw:text-base-content tw:w-full') }}
                         <span class="tw:text-[0.625rem] tw:text-base-content/40">Seconds between night frames. Values below the maximum exposure start the next frame immediately; use 5 seconds or more.</span>
                         <div id="EXPOSURE_PERIOD-error" class="tw:text-error tw:text-xs tw:mt-1" style="display: none;"></div>
+                    </div>
+                    <div class="tw:flex tw:flex-col tw:gap-1">
+                        <span class="tw:text-[0.625rem] tw:font-bold tw:uppercase tw:tracking-wider tw:text-base-content/80">{{ form_config.CAPTURE_MODE_NIGHT.label.text }}</span>
+                        {{ form_config.CAPTURE_MODE_NIGHT(class='tw:select tw:select-bordered tw:select-sm tw:h-11 tw:bg-base-100 tw:text-base-content tw:w-full') }}
+                        <span class="tw:text-[0.625rem] tw:text-base-content/40">Standard: Waits for each image to transfer before starting the next exposure.</span>
+                        <span class="tw:text-[0.625rem] tw:text-base-content/40">Fast: Starts the next exposure while the last image transfers. Used only when the night exposure is at least as long as the exposure period. INDI cameras only.</span>
+                        <div id="CAPTURE_MODE_NIGHT-error" class="tw:text-error tw:text-xs tw:mt-1" style="display: none;"></div>
                     </div>
                     <div class="tw:flex tw:flex-col tw:gap-1">
                         <span class="tw:text-[0.625rem] tw:font-bold tw:uppercase tw:tracking-wider tw:text-base-content/80">{{ form_config.EXPOSURE_PERIOD_DAY.label.text }}</span>
