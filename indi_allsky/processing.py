@@ -1383,7 +1383,10 @@ class ImageProcessor(object):
 
 
     def _dark_from_profile(self, i_ref, origin):
-        """Calculate the dark for a picture from the sensor profile of its camera, or return None."""
+        """Return a dark for exactly the settings of a picture, and if it was calculated.
+
+        A real dark comes first. The dark is None if there is no such dark and none can be calculated.
+        """
         data = i_ref.hdulist[0].data
         header = i_ref.hdulist[0].header
 
@@ -1393,7 +1396,7 @@ class ImageProcessor(object):
             temperature = usable_temperature(self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP])
         if temperature is None:
             logger.warning('Cannot calculate a dark: the camera temperature is unknown')
-            return None
+            return None, False
 
         real_dark = IndiAllSkyDbDarkFrameTable.query\
             .filter(IndiAllSkyDbDarkFrameTable.camera_id == i_ref.camera_id)\
@@ -1408,7 +1411,7 @@ class ImageProcessor(object):
         p_dark, dark = _usable_calibration_frame(real_dark, IndiAllSkyDbDarkFrameTable, data.shape, origin)
         if p_dark:
             logger.info('Matched dark with the same settings: %s', p_dark)
-            return dark
+            return dark, False
 
         entry = IndiAllSkyDbSensorProfileTable.query\
             .filter(IndiAllSkyDbSensorProfileTable.camera_id == i_ref.camera_id)\
@@ -1419,44 +1422,46 @@ class ImageProcessor(object):
             .first()
         if entry is None:
             logger.warning('Cannot calculate a dark: no sensor profile, run darks.py profile first')
-            return None
+            return None, False
 
         path = entry.getFilesystemPath()
         try:
             profile = SensorProfile.read(path, layers=DARK_LAYERS)
         except (OSError, KeyError, TypeError, ValueError) as e:
             logger.error('Cannot calculate a dark: %s: %s', path, str(e))
-            return None
+            return None, False
 
         reason = profile.mismatch(shape=data.shape, **camera_settings(header, i_ref.image_bitpix, i_ref.binning))
         if reason is None and not origins_compatible(origin, frame_origin(entry)):
             reason = 'other sensor position'
         if reason is not None:
             logger.warning('Cannot calculate a dark: %s: %s', path, reason)
-            return None
+            return None, False
 
         try:
             dark = profile.dark(i_ref.exposure, i_ref.gain, temperature)
         except ValueError as e:
             logger.warning('Cannot calculate a dark: %s', str(e))
-            return None
+            return None, False
 
         logger.info('Calculated dark: %0.6fs gain %0.3f %0.1fc from %s', i_ref.exposure, i_ref.gain, temperature, path)
         if data.dtype.kind == 'u':
             numpy.rint(dark, out=dark)
             numpy.clip(dark, 0, numpy.iinfo(data.dtype).max, out=dark)
             dark = dark.astype(data.dtype)
-        return dark
+        return dark, True
 
 
     def _apply_calibration(self, i_ref):
         data = i_ref.hdulist[0].data
         origin = self._light_frame_origin(i_ref)
         bpm = None
+        dark = None
 
         if self.config.get('IMAGE_CALIBRATE_DARK_PROFILE'):
-            dark = self._dark_from_profile(i_ref, origin)
-            if dark is not None:
+            dark, calculated = self._dark_from_profile(i_ref, origin)
+            if calculated:
+                # the bad pixel maps belong to the darks of the library
                 return self._subtract_dark(i_ref, dark)
 
         if self.config.get('IMAGE_CALIBRATE_BPM'):
@@ -1494,41 +1499,41 @@ class ImageProcessor(object):
                 )
 
 
-        # Preserve the existing gain/exposure priorities, then choose the
-        # closest available temperature in either direction.
-        current_temperature = self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP]
-        logger.info('Searching for dark frame: gain %0.3f, exposure >= %0.1f, closest to %0.1fc', i_ref.gain, i_ref.exposure, current_temperature)
-        dark_query = IndiAllSkyDbDarkFrameTable.query\
-            .filter(IndiAllSkyDbDarkFrameTable.camera_id == i_ref.camera_id)\
-            .filter(IndiAllSkyDbDarkFrameTable.active == sa_true())\
-            .filter(IndiAllSkyDbDarkFrameTable.bitdepth == i_ref.image_bitpix)\
-            .filter(IndiAllSkyDbDarkFrameTable.binmode == i_ref.binning)\
-            .filter(IndiAllSkyDbDarkFrameTable.gain >= i_ref.gain)\
-            .filter(IndiAllSkyDbDarkFrameTable.exposure >= i_ref.exposure)\
-            .order_by(*_calibration_frame_order(
-                IndiAllSkyDbDarkFrameTable,
-                current_temperature,
-            ))
+        if dark is None:
+            # Preserve the existing gain/exposure priorities, then choose the
+            # closest available temperature in either direction.
+            current_temperature = self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP]
+            logger.info('Searching for dark frame: gain %0.3f, exposure >= %0.1f, closest to %0.1fc', i_ref.gain, i_ref.exposure, current_temperature)
+            dark_query = IndiAllSkyDbDarkFrameTable.query\
+                .filter(IndiAllSkyDbDarkFrameTable.camera_id == i_ref.camera_id)\
+                .filter(IndiAllSkyDbDarkFrameTable.active == sa_true())\
+                .filter(IndiAllSkyDbDarkFrameTable.bitdepth == i_ref.image_bitpix)\
+                .filter(IndiAllSkyDbDarkFrameTable.binmode == i_ref.binning)\
+                .filter(IndiAllSkyDbDarkFrameTable.gain >= i_ref.gain)\
+                .filter(IndiAllSkyDbDarkFrameTable.exposure >= i_ref.exposure)\
+                .order_by(*_calibration_frame_order(
+                    IndiAllSkyDbDarkFrameTable,
+                    current_temperature,
+                ))
 
-        p_dark_frame, dark = _usable_calibration_frame(
-            dark_query, IndiAllSkyDbDarkFrameTable, data.shape, origin,
-        )
-
-        if not p_dark_frame:
-            logger.warning(
-                'Dark not found: ccd%d %dbit %0.6fs gain %0.3f bin %d %0.2fc',
-                i_ref.camera_id,
-                i_ref.image_bitpix,
-                float(i_ref.exposure),
-                i_ref.gain,
-                i_ref.binning,
-                current_temperature,
+            p_dark_frame, dark = _usable_calibration_frame(
+                dark_query, IndiAllSkyDbDarkFrameTable, data.shape, origin,
             )
 
-            raise CalibrationNotFound('Dark not found')
+            if not p_dark_frame:
+                logger.warning(
+                    'Dark not found: ccd%d %dbit %0.6fs gain %0.3f bin %d %0.2fc',
+                    i_ref.camera_id,
+                    i_ref.image_bitpix,
+                    float(i_ref.exposure),
+                    i_ref.gain,
+                    i_ref.binning,
+                    current_temperature,
+                )
 
+                raise CalibrationNotFound('Dark not found')
 
-        logger.info('Matched dark: %s', p_dark_frame)
+            logger.info('Matched dark: %s', p_dark_frame)
 
 
         if not isinstance(bpm, type(None)):

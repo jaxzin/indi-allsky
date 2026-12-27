@@ -29,7 +29,6 @@ app.app_context().push()
 from indi_allsky.flask.models import IndiAllSkyDbCameraTable
 from indi_allsky.flask.models import IndiAllSkyDbBadPixelMapTable
 from indi_allsky.flask.models import IndiAllSkyDbDarkFrameTable
-from indi_allsky.flask.models import IndiAllSkyDbSensorProfileTable
 
 
 logger = logging.getLogger('indi_allsky')
@@ -127,16 +126,8 @@ class ImportDarkFrames(object):
                 pass
 
 
-            # a sensor profile and its mask are not dark frames
-            names = (str(frame), str(frame.relative_to(self.image_dir)))
-            if IndiAllSkyDbSensorProfileTable.query\
-                .filter(
-                    or_(
-                        IndiAllSkyDbSensorProfileTable.filename.in_(names),
-                        IndiAllSkyDbSensorProfileTable.mask_filename.in_(names),
-                    )
-                )\
-                    .first():
+            # a sensor profile, its mask and the frames of an interrupted profile run are not dark frames
+            if frame.name.startswith(('profile_', 'profilemask_')) or frame.parent.name.startswith('.profile-'):
                 logger.warning('File belongs to a sensor profile')
                 continue
 
