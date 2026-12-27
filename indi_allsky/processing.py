@@ -848,6 +848,11 @@ class ImageProcessor(object):
             raise Exception('Unsupported image type: {0:s}'.format(image_type))
 
 
+        if self.config.get('IMAGE_CALIBRATE_DARK_PROFILE') and self.config.get('CCD_TEMP_SCRIPT'):
+            # the sensor profile was measured with the temperatures of the script, not those of the camera
+            hdulist[0].header['CCD-TEMP'] = self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP]
+
+
         # Override these
         hdulist[0].header['OBJECT'] = 'AllSky'
         hdulist[0].header['TELESCOP'] = 'indi-allsky'

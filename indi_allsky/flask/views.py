@@ -11091,6 +11091,7 @@ class JsonImageProcessingView(JsonView):
         # disable these
         p_config['ADSB']['ENABLE']                       = False
         p_config['SATELLITE_TRACK']['ENABLE']            = False
+        p_config['CCD_TEMP_SCRIPT']                      = ''  # the FITS header has the temperature of the picture
 
         # SQM_ROI
         sqm_roi_x1 = int(request.json['SQM_ROI_X1'])
