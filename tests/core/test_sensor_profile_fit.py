@@ -141,3 +141,15 @@ def test_missing_set_is_an_error(sensor, drop, message):
 def test_flicker_threshold_grows_with_the_number_of_frames():
     values = [flicker_threshold(n) for n in (3, 10, 56, 300, 1000)]
     assert values == sorted(values) and values[1] == pytest.approx(5.49) and values[2] == pytest.approx(6.5, abs=0.05)
+
+
+def test_a_low_top_gain_has_enough_warm_pixels():
+    """All sets below the switch, where even hot pixels are only some hundred counts."""
+    s = Sensor()
+    sets = [s.frames(15, 130, [30] * 12), s.frames(1, 130, [30] * 10), s.frames(1, 0, [30] * 10)]
+    p = fit_sensor_profile(sets, sky_noise=430, max_exposure=60, switch_gain=None, **CAMERA)
+    real = np.mean(s.frames(10, 60, [28] * 20).frames, 0)
+    miss = p.dark(10, 60, 28) - real
+    m = s.hot & ~p.mask
+    assert abs(np.median(miss[~p.mask])) < 20
+    assert np.median(np.abs(miss[m])) < 0.06 * np.median(real[m])
