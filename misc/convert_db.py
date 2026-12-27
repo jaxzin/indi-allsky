@@ -84,6 +84,7 @@ class ConvertDb(object):
         self.migrate_table(src_IndiAllSkyDbImageTable, dst_IndiAllSkyDbImageTable)
         self.migrate_table(src_IndiAllSkyDbDarkFrameTable, dst_IndiAllSkyDbDarkFrameTable)
         self.migrate_table(src_IndiAllSkyDbBadPixelMapTable, dst_IndiAllSkyDbBadPixelMapTable)
+        self.migrate_table(src_IndiAllSkyDbSensorProfileTable, dst_IndiAllSkyDbSensorProfileTable)
         self.migrate_table(src_IndiAllSkyDbVideoTable, dst_IndiAllSkyDbVideoTable)
         self.migrate_table(src_IndiAllSkyDbMiniVideoTable, dst_IndiAllSkyDbMiniVideoTable)
         self.migrate_table(src_IndiAllSkyDbKeogramTable, dst_IndiAllSkyDbKeogramTable)
@@ -188,6 +189,10 @@ class src_IndiAllSkyDbBadPixelMapTable(SrcBase):
     __table__ = Table('badpixelmap', SRC_METADATA, autoload_with=SRC_ENGINE)
 
 
+class src_IndiAllSkyDbSensorProfileTable(SrcBase):
+    __table__ = Table('sensorprofile', SRC_METADATA, autoload_with=SRC_ENGINE)
+
+
 class src_IndiAllSkyDbVideoTable(SrcBase):
     __table__ = Table('video', SRC_METADATA, autoload_with=SRC_ENGINE)
 
@@ -261,6 +266,10 @@ class dst_IndiAllSkyDbDarkFrameTable(DstBase):
 
 class dst_IndiAllSkyDbBadPixelMapTable(DstBase):
     __table__ = Table('badpixelmap', DST_METADATA, autoload_with=DST_ENGINE)
+
+
+class dst_IndiAllSkyDbSensorProfileTable(DstBase):
+    __table__ = Table('sensorprofile', DST_METADATA, autoload_with=DST_ENGINE)
 
 
 class dst_IndiAllSkyDbVideoTable(DstBase):
