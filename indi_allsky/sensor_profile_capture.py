@@ -59,7 +59,9 @@ def find_gain_switch(noise, lowest, highest, snap=float):
 
     above, noise_above = gain, measured
     while above - below > (1.0 if lowest <= 0 else 0.01 * above):
-        middle = snap((below + above) / 2.0)
+        middle = (below + above) / 2.0
+        # such cameras cut off fractions, and the profile has to know the gain that was really used
+        middle = snap(float(round(middle)) if lowest <= 0 else middle)
         if not below < middle < above:
             break
         measured = noise(middle)

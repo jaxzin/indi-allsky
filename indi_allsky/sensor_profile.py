@@ -38,6 +38,8 @@ LAYERS = {
     'DQ': None,
 }
 
+DARK_LAYERS = ('OFFSET_LOW', 'OFFSET_HIGH', 'DARKRATE')   # all that calculating a dark needs
+
 FORMAT_VERSION = 1
 
 
@@ -180,8 +182,20 @@ class SensorProfile:
 
     def write(self, target):
         """Write to a file object, or to a path without ever leaving a partial file there."""
-        hdus = self._hdus()
+        self._write(self._hdus(), target)
 
+
+    def write_mask(self, target):
+        """Write only the mask, for other programs: 1 for a pixel that cannot be trusted."""
+        hdu = fits.PrimaryHDU(self.mask.astype(numpy.uint8))
+        hdu.header['INSTRUME'] = self.info.camera
+        hdu.header['XBINNING'] = self.info.binning
+        hdu.header['IMAGETYP'] = 'Bad Pixel Mask'
+        self._write(fits.HDUList([hdu]), target)
+
+
+    @staticmethod
+    def _write(hdus, target):
         if not isinstance(target, (str, os.PathLike)):
             hdus.writeto(target)
             return
@@ -249,6 +263,11 @@ class SensorProfile:
                 for name in LAYERS
                 if name in present and (layers is None or name in layers)
             }
+            for name in LAYERS if layers is None else layers:
+                absent = name == 'OFFSET_LOW' and info['switch_gain'] is None
+                if not absent and getattr(data.get(name.lower()), 'ndim', 0) != 2:
+                    raise ValueError('The sensor file is damaged: {0:s} is missing'.format(name))
+
             if layers is None:
                 data['pixels'] = numpy.array(hdus['PIXELS'].data).astype(PIXEL_DTYPE)
 

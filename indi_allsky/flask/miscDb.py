@@ -17,6 +17,7 @@ from .models import IndiAllSkyDbCameraTable
 from .models import IndiAllSkyDbImageTable
 from .models import IndiAllSkyDbBadPixelMapTable
 from .models import IndiAllSkyDbDarkFrameTable
+from .models import IndiAllSkyDbSensorProfileTable
 from .models import IndiAllSkyDbVideoTable
 from .models import IndiAllSkyDbMiniVideoTable
 from .models import IndiAllSkyDbKeogramTable
@@ -402,6 +403,35 @@ class miscDb(object):
             logger.error('Error broadcasting exposure events: %s', ev_err)
 
         return image
+
+
+    def addSensorProfile(self, filename, mask_filename, camera_id, metadata):
+
+        ### expected metadata
+        #{
+        #    'createDate'  # datetime
+        #    'bitdepth'
+        #    'binmode'
+        #    'temp'
+        #    'fileSize'
+        #    'width'
+        #    'height'
+        #    'data'
+        #}
+
+        logger.info('Adding sensor profile %s to DB', filename)
+
+        profile = IndiAllSkyDbSensorProfileTable(
+            camera_id=camera_id,
+            filename=str(filename),
+            mask_filename=str(mask_filename),
+            **metadata,
+        )
+
+        db.session.add(profile)
+        db.session.commit()
+
+        return profile
 
 
     def addDarkFrame(
