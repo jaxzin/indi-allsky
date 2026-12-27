@@ -4162,6 +4162,7 @@ class ConfigView(FormView):
             'IMAGE_ASI676MC_REPAIR__HIGHLIGHT_BLEND_END_RATIO'   : asi676mc_repair_config.get('HIGHLIGHT_BLEND_END_RATIO', asi676mc_repair_defaults['HIGHLIGHT_BLEND_END_RATIO']),
             'IMAGE_ASI676MC_REPAIR__CHUNK_ROWS'                  : asi676mc_repair_config.get('CHUNK_ROWS', asi676mc_repair_defaults['CHUNK_ROWS']),
             'IMAGE_CALIBRATE_DARK'           : self.indi_allsky_config.get('IMAGE_CALIBRATE_DARK', True),
+            'IMAGE_CALIBRATE_DARK_PROFILE'   : self.indi_allsky_config.get('IMAGE_CALIBRATE_DARK_PROFILE', False),
             'IMAGE_CALIBRATE_BPM'            : self.indi_allsky_config.get('IMAGE_CALIBRATE_BPM', False),
             'IMAGE_CALIBRATE_FIX_HOLES'      : self.indi_allsky_config.get('IMAGE_CALIBRATE_FIX_HOLES', False),
             'IMAGE_CALIBRATE_HOLE_THOLD'     : self.indi_allsky_config.get('IMAGE_CALIBRATE_HOLE_THOLD', 30),
@@ -5243,6 +5244,7 @@ class AjaxConfigView(BaseView):
         asi676mc_repair_config['HIGHLIGHT_BLEND_END_RATIO']   = float(request.json['IMAGE_ASI676MC_REPAIR__HIGHLIGHT_BLEND_END_RATIO'])
         asi676mc_repair_config['CHUNK_ROWS']                  = int(request.json['IMAGE_ASI676MC_REPAIR__CHUNK_ROWS'])
         self.indi_allsky_config['IMAGE_CALIBRATE_DARK']                 = bool(request.json['IMAGE_CALIBRATE_DARK'])
+        self.indi_allsky_config['IMAGE_CALIBRATE_DARK_PROFILE']         = bool(request.json['IMAGE_CALIBRATE_DARK_PROFILE'])
         self.indi_allsky_config['IMAGE_CALIBRATE_BPM']                  = bool(request.json['IMAGE_CALIBRATE_BPM'])
         self.indi_allsky_config['IMAGE_CALIBRATE_FIX_HOLES']            = bool(request.json['IMAGE_CALIBRATE_FIX_HOLES'])
         self.indi_allsky_config['IMAGE_CALIBRATE_HOLE_THOLD']           = int(request.json['IMAGE_CALIBRATE_HOLE_THOLD'])
