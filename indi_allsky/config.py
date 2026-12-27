@@ -287,6 +287,7 @@ class IndiAllSkyConfigBase(object):
             "CHUNK_ROWS"                  : 128,
         },
         "IMAGE_CALIBRATE_DARK"          : True,
+        "IMAGE_CALIBRATE_DARK_PROFILE"  : False,
         "IMAGE_CALIBRATE_BPM"           : False,
         "IMAGE_CALIBRATE_FIX_HOLES"     : False,
         "IMAGE_CALIBRATE_HOLE_THOLD"    : 30,
