@@ -9,6 +9,7 @@ from indi_allsky.sensor_profile_fit import DarkSet, fit_sensor_profile, flicker_
 
 SHAPE = (128, 160)
 SWITCH = 180
+SKY = 61156     # its noise is 3500 counts
 CAMERA = dict(camera='Test Camera', bitdepth=16, binning=1, offset=10, white_balance=(55.0, 75.0))
 
 
@@ -58,7 +59,7 @@ def sensor():
 
 @pytest.fixture(scope='module')
 def profile(sensor):
-    return fit_sensor_profile(sensor.sets(hits=(1,)), sky_noise=3500, max_exposure=60, switch_gain=SWITCH, **CAMERA)
+    return fit_sensor_profile(sensor.sets(hits=(1,)), sky_level=SKY, max_exposure=60, switch_gain=SWITCH, **CAMERA)
 
 
 def test_recovers_the_rate_the_low_side_correction_and_the_pedestal(sensor, profile):
@@ -72,10 +73,10 @@ def test_recovers_the_rate_the_low_side_correction_and_the_pedestal(sensor, prof
 
 def test_temperature_constant_is_fitted_only_when_the_darks_span_enough():
     warm = Sensor(energy=0.8)
-    p = fit_sensor_profile(warm.sets(), sky_noise=3500, max_exposure=60, switch_gain=SWITCH, **CAMERA)
+    p = fit_sensor_profile(warm.sets(), sky_level=SKY, max_exposure=60, switch_gain=SWITCH, **CAMERA)
     assert p.info.energy == pytest.approx(0.8, abs=0.03)
     flat = [warm.frames(30, 300, [30] * 12), warm.frames(1, 300, [30] * 10), warm.frames(1, 0, [30] * 10)]
-    assert fit_sensor_profile(flat, sky_noise=3500, max_exposure=60, switch_gain=None, **CAMERA).info.energy == 0.62
+    assert fit_sensor_profile(flat, sky_level=SKY, max_exposure=60, switch_gain=None, **CAMERA).info.energy == 0.62
 
 
 @pytest.mark.parametrize('exposure, gain, temperature', [(15, 250, 27), (45, 300, 24), (30, 100, 29), (5, 0, 30)])
@@ -112,20 +113,20 @@ def test_a_pixel_the_line_cannot_describe_is_flagged(sensor):
     sets = sensor.sets()
     for frame in sets[2].frames:
         frame[41, 41] = 30000
-    p = fit_sensor_profile(sets, sky_noise=3500, max_exposure=60, switch_gain=SWITCH, **CAMERA)
+    p = fit_sensor_profile(sets, sky_level=SKY, max_exposure=60, switch_gain=SWITCH, **CAMERA)
     assert p.dq[41, 41] & DQ_MISSED and p.reliability[41, 41] == 0
 
 
 def test_camera_without_a_switch():
     s = Sensor(switch=None)
-    p = fit_sensor_profile(s.sets(), sky_noise=3500, max_exposure=60, switch_gain=None, **CAMERA)
+    p = fit_sensor_profile(s.sets(), sky_level=SKY, max_exposure=60, switch_gain=None, **CAMERA)
     assert p.offset_low is None and p.info.rate_low == 1 and p.info.gain_low is None
     assert not (p.dq & DQ_MISSED).any()
 
 
 def test_strip_height_does_not_change_the_result(sensor):
     sets = sensor.sets(count=12)
-    a, b = (fit_sensor_profile(sets, sky_noise=3500, max_exposure=60, switch_gain=SWITCH, strip=n, **CAMERA) for n in (32, 128))
+    a, b = (fit_sensor_profile(sets, sky_level=SKY, max_exposure=60, switch_gain=SWITCH, strip=n, **CAMERA) for n in (32, 128))
     np.testing.assert_array_equal(a.darkrate, b.darkrate)
     np.testing.assert_array_equal(a.dq, b.dq)
 
@@ -135,7 +136,7 @@ def test_missing_set_is_an_error(sensor, drop, message):
     sets = sensor.sets(count=12)
     del sets[drop]
     with pytest.raises(ValueError, match=message):
-        fit_sensor_profile(sets, sky_noise=3500, max_exposure=60, switch_gain=SWITCH, **CAMERA)
+        fit_sensor_profile(sets, sky_level=SKY, max_exposure=60, switch_gain=SWITCH, **CAMERA)
 
 
 def test_flicker_threshold_grows_with_the_number_of_frames():
@@ -147,9 +148,43 @@ def test_a_low_top_gain_has_enough_warm_pixels():
     """All sets below the switch, where even hot pixels are only some hundred counts."""
     s = Sensor()
     sets = [s.frames(15, 130, [30] * 12), s.frames(1, 130, [30] * 10), s.frames(1, 0, [30] * 10)]
-    p = fit_sensor_profile(sets, sky_noise=430, max_exposure=60, switch_gain=None, **CAMERA)
+    p = fit_sensor_profile(sets, sky_level=6500, max_exposure=60, switch_gain=None, **CAMERA)
     real = np.mean(s.frames(10, 60, [28] * 20).frames, 0)
     miss = p.dark(10, 60, 28) - real
     m = s.hot & ~p.mask
     assert abs(np.median(miss[~p.mask])) < 20
     assert np.median(np.abs(miss[m])) < 0.06 * np.median(real[m])
+
+
+def test_sky_noise_comes_from_the_sky_level(profile):
+    assert profile.info.sky_noise == pytest.approx(3500, rel=0.08)
+
+
+def plain_ratio(sets):
+    """The same darks from a camera that counts gain as a ratio, from 100 up."""
+    return [DarkSet(s.exposure, 100 * 10 ** (s.gain / 200), s.temperatures, s.frames) for s in sets]
+
+
+def test_a_camera_that_counts_gain_as_a_ratio(sensor):
+    sets = sensor.sets()
+    p = fit_sensor_profile(plain_ratio(sets), sky_level=SKY, max_exposure=60, switch_gain=100 * 10 ** (SWITCH / 200), **CAMERA)
+    assert p.info.gain_scale == 'linear'
+    real = np.mean(sensor.frames(15, 250, [27] * 20).frames, 0)
+    miss = p.dark(15, 100 * 10 ** (250 / 200), 27) - real
+    m = sensor.hot & ~p.mask
+    assert np.median(np.abs(miss[m])) < 0.03 * np.median(real[m])
+    row = p.pixels[(p.pixels['X'] == 30) & (p.pixels['Y'] == 30)]
+    assert row['GAIN'] == pytest.approx(100 * 10 ** 1.5)
+
+
+def test_a_camera_that_counts_gain_in_an_unknown_way_is_an_error(sensor):
+    sets = [DarkSet(s.exposure, 10 + s.gain / 10, s.temperatures, s.frames) for s in sensor.sets()]
+    with pytest.raises(ValueError, match='unknown way'):
+        fit_sensor_profile(sets, sky_level=SKY, max_exposure=60, switch_gain=28, **CAMERA)
+
+
+def test_full_level_below_the_bit_depth(sensor):
+    sets = [DarkSet(s.exposure, s.gain, s.temperatures, [np.minimum(f, 14000) for f in s.frames]) for s in sensor.sets(count=12)]
+    p = fit_sensor_profile(sets, sky_level=SKY, max_exposure=60, switch_gain=SWITCH, full_level=14000, **CAMERA)
+    assert p.dq[10, 10] & DQ_FULL and p.dq[20, 20] & DQ_FULL
+    assert p.info.bitdepth == 16

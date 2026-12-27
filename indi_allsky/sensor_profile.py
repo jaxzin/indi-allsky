@@ -3,6 +3,7 @@
 The data quality bits follow the Hubble WFC3 data handbook, section 2.2.
 """
 
+import math
 import os
 import tempfile
 from dataclasses import dataclass, fields
@@ -45,6 +46,26 @@ def gain_factor(gain, reference):
     return 10.0 ** ((gain - reference) / 200.0)
 
 
+def tenth_decibels(gain, scale):
+    """A camera's gain setting in steps of 0.1 dB.  Some cameras count that way already, others give the plain ratio."""
+    if scale == 'decibel':
+        return float(gain)
+    if scale == 'linear' and gain > 0:
+        return 200.0 * math.log10(gain)
+    raise ValueError('Gain {0} is not possible on a {1} scale'.format(gain, scale))
+
+
+def camera_settings(header, bitpix, binning):
+    """The settings a profile must share with a picture, from the picture's header.  Zero stands for one the camera does not report."""
+    return {
+        'camera': str(header.get('INSTRUME', '')).strip(),
+        'bitdepth': abs(int(bitpix)),
+        'binning': int(binning),
+        'offset': float(header.get('OFFSET', 0)),
+        'white_balance': (float(header.get('WB_R', 0)), float(header.get('WB_B', 0))),
+    }
+
+
 def warmth_factor(temperature, reference, energy):
     """Dark current at one temperature (Celsius) relative to another."""
     return numpy.exp(-energy / BOLTZMANN_EV * (1.0 / (temperature + KELVIN) - 1.0 / (reference + KELVIN)))
@@ -76,13 +97,14 @@ class SensorInfo:
     counts_per_electron: tuple  # at gain_high
     sky_noise: float            # at gain_high and max_exposure
     max_exposure: float
+    gain_scale: str = 'decibel'     # how the camera counts gain; the gains above are in steps of 0.1 dB
 
 
 KEYWORDS = {
     'camera': 'INSTRUME', 'bitdepth': 'BITDEPTH', 'binning': 'XBINNING', 'offset': 'OFFSET', 'white_balance': 'WB',
     'gain_high': 'GAINHIGH', 'gain_low': 'GAINLOW', 'switch_gain': 'GAINSW', 'temperature': 'TEMPREF',
     'energy': 'ENERGY', 'rate_low': 'RATELOW', 'pedestal': 'PEDEST', 'counts_per_electron': 'CNTELE',
-    'sky_noise': 'SKYNOISE', 'max_exposure': 'EXPMAX',
+    'sky_noise': 'SKYNOISE', 'max_exposure': 'EXPMAX', 'gain_scale': 'GAINUNIT',
 }
 TUPLES = {'white_balance': 2, 'pedestal': 4, 'counts_per_electron': 4}
 
@@ -108,8 +130,9 @@ class SensorProfile:
 
 
     def dark(self, exposure, gain, temperature):
-        """The dark for one picture, in camera counts."""
+        """The dark for one picture, in camera counts.  Gain is the camera's own setting."""
         i = self.info
+        gain = tenth_decibels(gain, i.gain_scale)
         low = i.switch_gain is not None and gain < i.switch_gain
         offset, reference = (self.offset_low, i.gain_low) if low else (self.offset_high, i.gain_high)
 

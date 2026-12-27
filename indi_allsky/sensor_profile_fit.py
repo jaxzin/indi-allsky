@@ -10,7 +10,7 @@ import numpy
 
 from .sensor_profile import (
     BOLTZMANN_EV, DQ_FULL, DQ_HOT, DQ_MASKED, DQ_MISSED, DQ_UNSTABLE, KELVIN, PIXEL_DTYPE,
-    SensorInfo, SensorProfile, gain_factor, per_site, warmth_factor,
+    SensorInfo, SensorProfile, gain_factor, per_site, tenth_decibels, warmth_factor,
 )
 
 
@@ -23,6 +23,8 @@ MIN_WARM_PIXELS = 50
 WARM_LIMIT = 6.0            # times the read noise: warm enough to measure noise and dark rates
 ENERGY_LIMIT = 9.0          # times the read noise: warm enough to follow with temperature
 
+GAIN_TOLERANCE = 1.5        # factor between the measured response to gain and the one a scale predicts
+
 # Jump, in units of its own noise, that a steady pixel passes once in a million
 FLICKER_FRAMES = (10, 20, 40, 60, 120, 300)
 FLICKER_THRESHOLDS = (5.49, 5.95, 6.33, 6.52, 6.97, 7.54)
@@ -30,7 +32,7 @@ FLICKER_THRESHOLDS = (5.49, 5.95, 6.33, 6.52, 6.97, 7.54)
 
 @dataclass
 class DarkSet:
-    """Darks taken at one exposure and gain.  Frames are 2D arrays, or anything that returns rows when sliced."""
+    """Darks taken at one exposure and gain, as the camera counts it.  Frames are 2D arrays, or anything that returns rows when sliced."""
     exposure: float
     gain: float
     temperatures: list
@@ -65,17 +67,24 @@ class _Set:
 
     def __init__(self, dark_set, info):
         self.source = dark_set
-        self.exposure, self.gain = float(dark_set.exposure), float(dark_set.gain)
+        self.exposure = float(dark_set.exposure)
         self.count = len(dark_set.frames)
         if self.count < 3 or self.count != len(dark_set.temperatures):
             raise ValueError('A set needs at least three frames, each with a temperature')
 
         self.info = info
-        self.low = info.switch_gain is not None and self.gain < info.switch_gain
         self.levels = numpy.array([black_levels(f) for f in dark_set.frames], numpy.float32)
         self.level = self.levels.mean(axis=0)
         self.temperatures = numpy.array(dark_set.temperatures, float)
         self.read_variance = None
+
+    @property
+    def gain(self):
+        return tenth_decibels(self.source.gain, self.info.gain_scale)
+
+    @property
+    def low(self):
+        return self.info.switch_gain is not None and self.gain < self.info.switch_gain
 
     def set_energy(self, energy):
         warmth = warmth_factor(self.temperatures, self.info.temperature, energy)
@@ -228,24 +237,67 @@ def _choose_sets(sets):
     return high, low, lowest
 
 
-def fit_sensor_profile(dark_sets, sky_noise, max_exposure, switch_gain=None, strip=64, **camera):
+def _measure_gain_scale(sets, main, height, strip, full):
+    """Whether the camera counts gain in steps of 0.1 dB or as a plain ratio, from how its hot pixels respond."""
+    lowest = min(sets, key=lambda s: (s.source.gain, s.exposure))
+    low, high = lowest.source.gain, main.source.gain
+    if low >= high:
+        raise ValueError('A set at the lowest gain is needed for the black level')
+
+    sxx = sxy = 0.0
+    count = 0
+    for start, stop in _strips(height, strip):
+        data, raw = main.rows(start, stop, scaled=False)
+        signal = numpy.median(data, axis=0)
+        read_noise = numpy.sqrt(numpy.median(data.var(axis=0, ddof=1)[signal <= 0]))
+        warm = (signal > ENERGY_LIMIT * read_noise) & (raw.max(axis=0) < full)
+        response = lowest.rows(start, stop, scaled=False)[0].mean(axis=0)
+        for n in range(4):
+            # a black level is only as fine as the camera's counts, too coarse for the few counts expected here
+            site = numpy.s_[n // 2::2, n % 2::2]
+            response[site] -= response[site][signal[site] <= 0].mean()
+        sxx += float((signal[warm].astype(float) ** 2).sum())
+        sxy += float((signal[warm].astype(float) * response[warm]).sum())
+        count += int(warm.sum())
+    if count < MIN_WARM_PIXELS:
+        raise ValueError('Too few warm pixels to measure how the camera counts gain: use a warmer sensor')
+
+    warmth = [float(warmth_factor(s.temperatures, 0.0, DEFAULT_ENERGY).mean()) for s in (lowest, main)]
+    measured = sxy / sxx * main.exposure * warmth[1] / (lowest.exposure * warmth[0])
+
+    expected = {'decibel': gain_factor(low, high)}
+    if low > 0:
+        expected['linear'] = low / high
+    misses = {k: abs(numpy.log(max(measured, 1e-9) / v)) for k, v in expected.items()}
+    scale = min(misses, key=misses.get)
+    if misses[scale] > numpy.log(GAIN_TOLERANCE):
+        raise ValueError(
+            'The camera counts gain in an unknown way: gain {0} is {1:0.4f} times as strong as gain {2}'.format(low, measured, high))
+    return scale
+
+
+def fit_sensor_profile(dark_sets, sky_level, max_exposure, switch_gain=None, full_level=None, strip=64, **camera):
     """Fit a profile.
 
-    sky_noise is the noise of a dark night sky at the longest exposure and the highest gain, in counts.
+    sky_level is how far a dark night sky lies above black at the longest exposure and the highest gain, in counts.
+    full_level is the highest count the camera can return, when that is less than its bit depth allows.
     camera takes the camera, bitdepth, binning, offset and white_balance the darks were taken with.
     """
     height, width = numpy.asarray(dark_sets[0].frames[0]).shape
-    brightest = 2 ** camera['bitdepth'] - 1
-    full = FULL_FRACTION * brightest
+    full = FULL_FRACTION * (full_level or 2 ** camera['bitdepth'] - 1)
 
     main = max(dark_sets, key=lambda s: (s.gain, len(s.frames) * s.exposure))
     info = SensorInfo(
-        gain_high=float(main.gain), gain_low=None, switch_gain=switch_gain,
+        gain_high=0.0, gain_low=None, switch_gain=None,
         temperature=round(float(numpy.mean(main.temperatures)), 2), energy=DEFAULT_ENERGY, rate_low=1.0,
-        pedestal=(0.0,) * 4, counts_per_electron=(0.0,) * 4, sky_noise=float(sky_noise), max_exposure=float(max_exposure),
+        pedestal=(0.0,) * 4, counts_per_electron=(0.0,) * 4, sky_noise=0.0, max_exposure=float(max_exposure),
         **camera,
     )
     sets = [_Set(s, info) for s in dark_sets]
+    info.gain_scale = _measure_gain_scale(sets, next(s for s in sets if s.source is main), height, strip, full)
+    info.gain_high = tenth_decibels(main.gain, info.gain_scale)
+    if switch_gain is not None:
+        info.switch_gain = tenth_decibels(switch_gain, info.gain_scale)
     high, low, lowest = _choose_sets(sets)
     fitted = high + low
 
@@ -257,6 +309,9 @@ def fit_sensor_profile(dark_sets, sky_noise, max_exposure, switch_gain=None, str
     for s in sets:
         s.set_energy(info.energy)
     info.counts_per_electron = _measure_noise(fitted, long_high, info, height, strip, full)
+    # the read noise of the darks and the shot noise of the sky
+    info.sky_noise = round(float(numpy.sqrt(
+        numpy.mean(long_high.read_variance) + max(0.0, sky_level) * numpy.mean(info.counts_per_electron))), 1)
 
     if low:
         info.gain_low = low[0].gain
@@ -299,7 +354,7 @@ def fit_sensor_profile(dark_sets, sky_noise, max_exposure, switch_gain=None, str
         for n, s in enumerate(fitted):
             miss = numpy.abs(means[n] - offsets[s.low] - rate * x[n])
             relative = miss / errors[n]
-            limit = SKY_LIMIT * sky_noise * numpy.sqrt(s.exposure / max_exposure) * gain_factor(s.gain, info.gain_high)
+            limit = SKY_LIMIT * info.sky_noise * numpy.sqrt(s.exposure / max_exposure) * gain_factor(s.gain, info.gain_high)
             bad = (miss > limit) & (relative > NOISE_LIMIT) & ~is_full
             dq[bad] |= DQ_MISSED
             pixels.append(_pixel_rows(bad, DQ_MISSED, s, means[n], means[n], info))
@@ -318,7 +373,7 @@ def fit_sensor_profile(dark_sets, sky_noise, max_exposure, switch_gain=None, str
     is_full |= longest + offsets[False] + per_site(level[False] + drift * max_exposure, shape) >= full
     dq[is_full] |= DQ_FULL
     dq[jumps.unstable] |= DQ_UNSTABLE
-    dq[(longest > SKY_LIMIT * sky_noise) & ((dq & DQ_MASKED) == 0)] |= DQ_HOT
+    dq[(longest > SKY_LIMIT * info.sky_noise) & ((dq & DQ_MASKED) == 0)] |= DQ_HOT
 
     reliability = numpy.where(jumps.unstable, jumps.reliability, 1.0).astype(numpy.float32)
     reliability[(dq & (DQ_MISSED | DQ_FULL)) != 0] = 0
@@ -358,7 +413,7 @@ def _pixel_rows(where, reason, s, low, high, info):
     y, x = numpy.nonzero(where)
     rows = numpy.zeros(len(y), PIXEL_DTYPE)
     rows['X'], rows['Y'], rows['REASON'] = x, y, reason
-    rows['EXPOSURE'], rows['GAIN'] = s.exposure, s.gain
+    rows['EXPOSURE'], rows['GAIN'] = s.exposure, s.source.gain
     rows['LOW'], rows['HIGH'] = low[where], high[where]
     rows['JUMP_PCT'] = 100.0 * (rows['HIGH'] - rows['LOW']) / numpy.maximum(numpy.abs(rows['LOW']), 1)
     sky = info.sky_noise * numpy.sqrt(s.exposure / info.max_exposure) * gain_factor(s.gain, info.gain_high)
