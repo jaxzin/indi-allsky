@@ -1820,7 +1820,10 @@ class IndiClient(PyIndi.BaseClient):
         while not ctl:
             ctl = getattr(device, attr)(name)
 
-            if not ctl and 0 < timeout < time.time() - started:
+            if ctl:
+                break
+
+            if 0 < timeout < time.time() - started:
                 raise TimeOutException('Timeout finding control {0}'.format(name))
 
             time.sleep(0.1)

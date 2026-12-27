@@ -335,7 +335,7 @@ def test_gain_change_applies_to_the_next_run(rig):
     assert sorted(gains, reverse=True) == gains
     assert set(gains) == {300, 200}
     assert len([g for g in r.driver.gaps if g > READOUT]) == 1  # one normal gap
-    assert max(r.driver.gaps) < TRANSFER + 1.0  # plus the time to change the settings
+    assert max(r.driver.gaps) < TRANSFER + 0.2  # no longer than standard capture
     r.assert_labels()
 
 
