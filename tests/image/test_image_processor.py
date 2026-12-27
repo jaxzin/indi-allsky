@@ -126,6 +126,34 @@ def test_image_processor_init_and_properties(image_processor_fixture):
 
 
 
+@pytest.mark.parametrize('settings, expected', (
+    ({'IMAGE_CALIBRATE_DARK_PROFILE': True, 'CCD_TEMP_SCRIPT': '/temp.sh'}, 12.5),
+    ({'IMAGE_CALIBRATE_DARK_PROFILE': True, 'CCD_TEMP_SCRIPT': ''}, 30.0),
+    ({'IMAGE_CALIBRATE_DARK_PROFILE': False, 'CCD_TEMP_SCRIPT': '/temp.sh'}, 30.0),
+))
+def test_image_processor_header_has_the_temperature_of_the_script(
+        image_processor_fixture, dummy_camera, tmp_path, settings, expected):
+    ip = image_processor_fixture
+    ip.config.update(settings)
+    ip.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP] = 12.5
+    img_file = tmp_path / "test_frame.fit"
+    hdu = fits.PrimaryHDU(np.full((64, 64), 1000, dtype=np.uint16))
+    hdu.header['CCD-TEMP'] = 30.0
+    hdu.writeto(img_file)
+
+    i_ref = ip.add(
+        filename=str(img_file),
+        exposure=1.0,
+        gain=100.0,
+        binning=1,
+        exp_date=datetime.now(),
+        exp_elapsed=1.0,
+        camera=dummy_camera,
+    )
+
+    assert i_ref.hdulist[0].header['CCD-TEMP'] == expected
+
+
 def test_image_processor_add_jpeg(image_processor_fixture, dummy_camera, tmp_path):
     ip = image_processor_fixture
     img_file = tmp_path / "test_frame.jpg"
