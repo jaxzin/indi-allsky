@@ -1,6 +1,6 @@
 # Dark calibration frames
 
-**On this page:** [General information](#general-information) · [Web interface](#using-the-web-interface) · [Command line](#using-darkspy)
+**On this page:** [General information](#general-information) · [Web interface](#using-the-web-interface) · [Command line](#using-darkspy) · [Sensor profile](#calculating-darks-from-a-sensor-profile)
 
 <a id="general"></a>
 
@@ -40,6 +40,8 @@ For controlled cooling, a 3–6 foot USB cable lets you place the camera in a re
 ### Use the library during normal capture
 
 Under **Config → Image**, **Apply Dark Calibration Frames** enables dark subtraction. **Apply Bad Pixel Map Frames** is optional for pulsing pixels. Image processing selects compatible active masters with the nearest available temperature.
+
+**Calculate Darks from Sensor Profile** calculates a dark for the exact gain, exposure and temperature of each picture instead. It needs one short capture run; see [Calculating darks from a sensor profile](#calculating-darks-from-a-sensor-profile).
 
 ### Importing existing dark frames & bad pixel maps
 
@@ -234,7 +236,8 @@ The tool generates darks in 5-second increments at the configured gains for nigh
 | `average` | Capture and stack darks using average values |
 | `tempaverage` | Capture a set at each 5°C temperature drop, using average stacking |
 | `tempsigmaclip` | Capture a set at each 5°C temperature drop, using sigma clipping |
-| `flush` | Delete the dark frames and bad pixel maps of one camera (see `--flush_id`) |
+| `profile` | Capture a [sensor profile](#calculating-darks-from-a-sensor-profile), from which darks for all settings are calculated |
+| `flush` | Delete the dark frames, bad pixel maps and sensor profiles of one camera (see `--flush_id`) |
 
 ### Overrides
 
@@ -272,7 +275,7 @@ If cooling was too fast, use the [cooling guidance](#temperature-and-cooling) ab
 
 ### Removing dark frames
 
-The `flush` command deletes all dark frames and bad pixel maps of one camera. It uses camera ID 1 unless you add `--flush_id`. To remove files of several cameras, use **Library Maintenance** in the web interface.
+The `flush` command deletes all dark frames, bad pixel maps and sensor profiles of one camera. It uses camera ID 1 unless you add `--flush_id`. To remove files of several cameras, use **Library Maintenance** in the web interface.
 
 **Debian Package Installations:**
 ```bash
@@ -288,3 +291,86 @@ cd indi-allsky
 source virtualenv/indi-allsky/bin/activate
 ./darks.py flush
 ```
+
+---
+
+## Calculating darks from a sensor profile
+
+A dark library needs a set of darks for every gain, exposure and temperature. A **sensor profile** needs one capture run of about 36 minutes. indi-allsky then calculates a matching dark for each picture, whatever its gain, exposure and temperature.
+
+The profile stores how each pixel starts (its offset) and how fast its dark signal grows. It also lists the pixels that cannot be corrected reliably.
+
+### Before you start
+
+| You need | Why |
+| --- | --- |
+| Raw 16-bit images from a camera with adjustable gain | RGB, JPEG and 8-bit images cannot be used. |
+| A sensor temperature | Dark signal grows quickly with temperature. A [temperature script](#1-temperature) also works. |
+| Your normal camera settings | Set offset, white balance, binning and the highest gains **first**. A profile only fits pictures taken with the same offset, white balance and binning. |
+| About 2.5 GB of free space for a 12-megapixel camera | The source images are kept in the darks folder during the run and deleted at the end. The finished profile is about 70 MB. |
+
+### Capture what the profile needs
+
+1. **Cover the camera so that no light reaches it.** Use an opaque cap, and add foil or a thick dark cloth around a dome. A light leak becomes part of every calculated dark. A run at night is safest.
+2. **Let the camera get warm.** Run it at the temperature of your warmest nights or a little above, and do not cool it. Hot pixels stand out more in a warm sensor, and calculated darks are most accurate near the temperature of the run.
+3. **Capture the profile.** Leave the camera alone until the command ends.
+
+    **Debian Package Installations:**
+    ```bash
+    sudo systemctl stop indi-allsky
+    sudo indi-allsky-ctl darks profile
+    sudo systemctl start indi-allsky
+    ```
+
+    **Git / Source Installations:**
+    ```bash
+    systemctl --user stop indi-allsky
+    cd indi-allsky
+    source virtualenv/indi-allsky/bin/activate
+    ./darks.py profile
+    systemctl --user start indi-allsky
+    ```
+
+4. **Uncover the camera.**
+5. Under **Config → Image**, enable **Apply Dark Calibration Frames** and **Calculate Darks from Sensor Profile**, then save.
+
+The log then shows `Calculated dark` for each picture. If it shows `Cannot calculate a dark`, the rest of the line gives the reason.
+
+### What the command captures
+
+You do not choose gains or exposures. The command first looks for a **gain switch**: many sensors change to a quieter circuit above a certain gain, and their darks change with it. This takes about 40 images of 1 second. It then captures these sets:
+
+| Gain | Exposure | Images | What it measures |
+| --- | --- | --- | --- |
+| Highest gain in your configuration | 30 s | 56 | Dark signal of each pixel, its change with temperature, and pixels that flicker |
+| Highest gain in your configuration | 1 s | 10 | Offset of each pixel |
+| Just below the gain switch | 60 s | 3 | Dark signal below the switch |
+| Just below the gain switch | 1 s | 10 | Offset below the switch |
+| Lowest gain of the camera | 1 s | 10 | The part of the offset that does not change with gain |
+
+A camera without a gain switch skips the two sets below the switch. Exposures are shorter if the camera cannot expose that long.
+
+`--Binning` and `--bitmax` work as for the other commands. The options that plan a dark library, such as `--Count`, `--Time_delta` and `--gains`, have no effect.
+
+### Which dark a picture gets
+
+With **Calculate Darks from Sensor Profile** enabled, indi-allsky uses the first of these that fits:
+
+1. A real master dark with the same gain and exposure, within 1°C.
+2. A dark calculated from the newest sensor profile.
+3. The nearest master dark, as without this setting.
+
+A picture with a calculated dark does not use a bad pixel map. **Fix Calibration Pin Holes** still works.
+
+### When to capture again
+
+Capture a new profile after you change the camera, offset, white balance, binning or temperature script, or raise the highest gain. The newest profile is used. Repeating the run also finds more flickering pixels: the new profile keeps the unreliable pixels that earlier profiles of the same camera found.
+
+### The mask of unreliable pixels
+
+Each run also writes `profilemask_….fit` beside the profile in the `darks` folder. Pixels with a value other than 0 flicker, fill up or do not follow the calculation. Hot pixels that can be corrected are not in it. indi-allsky only creates this mask. It does not repair or hide those pixels.
+
+### Limits
+
+- The method was tested on real images of a ZWO ASI676MC, whose gain is in steps of 0.1 dB. The command measures the gain unit and also supports cameras with linear gain, but that has only been tested with simulated images.
+- Accuracy drops as the sensor gets further from the temperature of the run. If you need the best result at one setting, add a real master dark for it.
