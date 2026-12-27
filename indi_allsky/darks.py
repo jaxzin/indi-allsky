@@ -4,6 +4,7 @@ import locale
 import io
 import time
 import math
+import shutil
 import tempfile
 import json
 import psutil
@@ -49,6 +50,15 @@ from .temperature import master_capture_temperature
 from .temperature import resolve_temperature
 from .temperature import usable_temperature
 from .temperature import wait_for_cooling
+from .sensor_profile import SensorProfile
+from .sensor_profile import camera_settings
+from .sensor_profile_capture import SHORT_EXPOSURE
+from .sensor_profile_capture import capture_plan
+from .sensor_profile_capture import dark_sky_level
+from .sensor_profile_capture import find_gain_switch
+from .sensor_profile_capture import read_noise
+from .sensor_profile_fit import DarkSet
+from .sensor_profile_fit import fit_sensor_profile
 from .dark_library import DEFAULT_TEMPERATURE_RANGE
 from .dark_library import capability_origin
 from .dark_library import frame_size_fits
@@ -61,6 +71,8 @@ from .flask.miscDb import miscDb
 #from .flask.models import TaskQueueQueue
 from .flask.models import IndiAllSkyDbCameraTable
 from .flask.models import IndiAllSkyDbDarkFrameTable
+from .flask.models import IndiAllSkyDbImageTable
+from .flask.models import IndiAllSkyDbSensorProfileTable
 from .flask.models import IndiAllSkyDbBadPixelMapTable
 #from .flask.models import IndiAllSkyDbTaskQueueTable
 
@@ -111,6 +123,9 @@ def _falling_temperature_thresholds(
 
 
 MAX_REJECTED_IMAGES = 5
+PROFILE_TEMP_PREFIX = '.profile-'
+PROFILE_FILE_RESERVE = 200000000   # bytes for the finished files
+PROFILE_SKY_IMAGES = 2000
 MAX_COOLING_DRIFT = 2.0  # °C between the images of one cooled set
 
 
@@ -1114,6 +1129,259 @@ class IndiAllSkyDarks(object):
         self._pre_run_tasks()
 
         self._run(IndiAllSkyDarksSigmaClip)
+
+
+    def profile(self):
+        # do *NOT* start workers inside of a flask context
+        # doing so will cause TLS/SSL problems connecting to databases
+
+        # sensor worker only needs to stop the fan and dew heater
+        self._startSensorWorker()
+        try:
+            with app.app_context():
+                self._profile()
+        finally:
+            self._cleanup_capture()
+
+
+    def _profile(self):
+        """Take a few darks and fit a profile, from which darks for all other settings are calculated."""
+        self._initialize()
+        self._pre_run_tasks()
+
+        # an interrupted run can leave its images behind
+        for stale in self.darks_dir.glob(PROFILE_TEMP_PREFIX + '*'):
+            shutil.rmtree(stale, ignore_errors=True)
+
+        self._configure_target_profile()
+
+        if self.binning != self._expUtils.BINNING_NIGHT:
+            logger.warning(
+                'Night images use binning %d, this profile is for binning %d (see --Binning)',
+                self._expUtils.BINNING_NIGHT,
+                self.binning,
+            )
+
+        capabilities = CameraCapabilities.from_ccd_info(self.ccd_info or {})
+        if not capabilities.gain_supported or capabilities.gain_min is None:
+            raise RuntimeError('A sensor profile needs a camera with adjustable gain')
+
+        lowest = capabilities.snap_gain(capabilities.gain_min)
+        highest = capabilities.snap_gain(max(
+            self._expUtils.GAIN_MAX_NIGHT,
+            self._expUtils.GAIN_MAX_MOONMODE,
+            self._expUtils.GAIN_MAX_DAY,
+        ))
+        exposure_info = self.ccd_info['CCD_EXPOSURE']['CCD_EXPOSURE_VALUE']
+        shortest_exposure, longest_exposure = float(exposure_info['min']), float(exposure_info['max'])
+
+        # complain about unsuitable settings before taking any image
+        capture_plan(lowest, highest, None, shortest_exposure, longest_exposure)
+
+        probe_exposure = max(SHORT_EXPOSURE, shortest_exposure)
+
+        def noise(gain):
+            first, second = [self._take_profile_image(probe_exposure, gain)[0] for _ in range(2)]
+            result = read_noise(first, second)
+            logger.info('Read noise at gain %0.1f: %0.1f', gain, result)
+            return result
+
+        switch = find_gain_switch(noise, lowest, highest, snap=capabilities.snap_gain)
+        if switch is None:
+            logger.info('The camera has no gain switch between gain %0.1f and %0.1f', lowest, highest)
+        else:
+            logger.info('The camera switches its gain circuit between gain %0.1f and %0.1f', *switch)
+
+        plan = capture_plan(lowest, highest, switch[0] if switch else None, shortest_exposure, longest_exposure)
+
+        with tempfile.TemporaryDirectory(prefix=PROFILE_TEMP_PREFIX, dir=self.darks_dir) as temp_dir:
+            dark_sets, header, bitpix = self._take_profile_sets(plan, Path(temp_dir))
+            self._save_profile(dark_sets, header, bitpix, switch[1] if switch else None, highest)
+
+
+    def _take_profile_sets(self, plan, temp_dir):
+        """Take the images, kept on disk because they do not fit in the memory of a small computer."""
+        total = sum(count for _, _, count in plan)
+        logger.info(
+            'Taking %d images, %s of exposure time',
+            total,
+            self._format_time(sum(exposure * count for exposure, _, count in plan)),
+        )
+
+        dark_sets = []
+        shape = None
+        for exposure, gain, count in plan:
+            frames, temperatures = [], []
+            for _ in range(count):
+                done = sum(len(s.frames) for s in dark_sets) + len(frames)
+                logger.info('Starting image %d/%d', done + 1, total)
+
+                data, header, temperature = self._take_profile_image(exposure, gain)
+
+                if shape is None:
+                    shape = data.shape
+                    needed = data.nbytes * total + PROFILE_FILE_RESERVE
+                    if shutil.disk_usage(temp_dir).free < needed:
+                        raise RuntimeError('Not enough free space in {0:s}: {1:0.1f} GB is needed'.format(
+                            str(self.darks_dir), needed / 1e9))
+                elif data.shape != shape:
+                    raise RuntimeError('Camera frame dimensions changed: {0!r} then {1!r}'.format(shape, data.shape))
+
+                filename = temp_dir.joinpath('{0:04d}.npy'.format(done))
+                numpy.save(filename, data)
+                frames.append(numpy.load(filename, mmap_mode='r'))
+                temperatures.append(temperature)
+
+            dark_sets.append(DarkSet(exposure, gain, temperatures, frames))
+
+        return dark_sets, header, header['BITPIX']
+
+
+    def _take_profile_image(self, exposure, gain):
+        rejected_images = 0
+        warm_images = 0
+        while True:
+            self._check_shutdown()
+            self._pre_shoot_reconfigure()
+            self.shoot(exposure, gain, self.binning, sync=True, timeout=180.0)
+
+            try:
+                hdulist = self._wait_for_image(exposure)
+            except BadImage as e:
+                logger.error('Bad Image: %s', str(e))
+                rejected_images += 1
+                if rejected_images >= MAX_REJECTED_IMAGES:
+                    raise RuntimeError(
+                        'The camera returned no usable image {0:d} times in a row: {1:s}'.format(rejected_images, str(e))
+                    ) from e
+                continue
+
+            lost_temperature = self._lost_cooling_temperature()
+            if lost_temperature is not None:
+                warm_images += 1
+                if warm_images >= MAX_REJECTED_IMAGES:
+                    raise CoolingError(
+                        'The camera cooler lost its temperature {0:d} times in a row (sensor: {1:0.1f}°C). '
+                        'Check the power supply of the cooler.'.format(warm_images, lost_temperature)
+                    )
+                self._wait_for_cooler()
+                continue
+
+            header, data = hdulist[0].header, hdulist[0].data
+            bitpix = header['BITPIX']
+            if data.ndim != 2 or bitpix != 16:
+                raise RuntimeError('A sensor profile needs raw 16-bit images, the camera returned {0:d}-bit {1!r}'.format(
+                    abs(bitpix), data.shape))
+
+            temperature = usable_temperature(self.getCcdTemperature())
+            if temperature is None:
+                raise RuntimeError('A sensor profile needs a camera that reports its temperature')
+
+            logger.info('Average adu: %0.2f, camera temperature: %0.1f', data.mean(), temperature)
+            return numpy.array(data, numpy.uint16), header.copy(), temperature
+
+
+    def _save_profile(self, dark_sets, header, bitpix, switch_gain, highest):
+        max_exposure = float(self.config['CCD_EXPOSURE_MAX'])
+        sky_level = dark_sky_level(
+            self._recent_night_images(),
+            highest,
+            max_exposure,
+            self.config.get('TARGET_ADU', 75),
+        ) / 256 * 2 ** (self.bitmax or bitpix)
+
+        logger.info('Fitting the sensor profile, this takes a few minutes')
+        sensor_profile = fit_sensor_profile(
+            dark_sets,
+            sky_level,
+            max_exposure,
+            switch_gain=switch_gain,
+            full_level=2 ** self.bitmax - 1 if self.bitmax else None,
+            **camera_settings(header, bitpix, self.binning),
+        )
+
+        height, width = sensor_profile.dq.shape
+        self._keep_known_bad_pixels(sensor_profile, bitpix)
+
+        now = datetime.now()
+        name = 'ccd{0:d}_{1:d}bit_bin{2:d}_{3:s}.fit'.format(
+            self.camera_id, bitpix, self.binning, now.strftime('%Y%m%d_%H%M%S'))
+        profile_p = self.darks_dir.joinpath('profile_' + name)
+        mask_p = self.darks_dir.joinpath('profilemask_' + name)
+
+        try:
+            sensor_profile.write_mask(mask_p)
+            sensor_profile.write(profile_p)
+
+            masked = int(sensor_profile.mask.sum())
+            self._miscDb.addSensorProfile(
+                profile_p.relative_to(self.image_dir),
+                mask_p.relative_to(self.image_dir),
+                self.camera_id,
+                {
+                    'createDate' : now,
+                    'bitdepth'   : bitpix,
+                    'binmode'    : self.binning,
+                    'temp'       : sensor_profile.info.temperature,
+                    'fileSize'   : profile_p.stat().st_size,
+                    'width'      : width,
+                    'height'     : height,
+                    'data'       : {
+                        'count'         : sum(len(s.frames) for s in dark_sets),
+                        'masked_pixels' : masked,
+                        'frame_origin'  : self._frame_origin(),
+                    },
+                },
+            )
+        except BaseException:
+            profile_p.unlink(missing_ok=True)
+            mask_p.unlink(missing_ok=True)
+            raise
+
+        logger.info('Sensor profile: %s', profile_p)
+        logger.info('Mask of %d unreliable pixels: %s', masked, mask_p)
+
+
+    def _recent_night_images(self):
+        """Exposure, gain and brightness of recent moonless night images, calibrated ones if there are any."""
+        images = db.session.query(
+                IndiAllSkyDbImageTable.exposure,
+                IndiAllSkyDbImageTable.gain,
+                IndiAllSkyDbImageTable.adu,
+            )\
+            .filter(IndiAllSkyDbImageTable.camera_id == self.camera_id)\
+            .filter(IndiAllSkyDbImageTable.binmode == self.binning)\
+            .filter(IndiAllSkyDbImageTable.night.is_(True))\
+            .filter(IndiAllSkyDbImageTable.moonmode.is_(False))\
+            .order_by(IndiAllSkyDbImageTable.createDate.desc())
+
+        calibrated = images.filter(IndiAllSkyDbImageTable.calibrated.is_(True)).limit(PROFILE_SKY_IMAGES).all()
+        return calibrated or images.limit(PROFILE_SKY_IMAGES).all()
+
+
+    def _keep_known_bad_pixels(self, sensor_profile, bitpix):
+        """A pixel that only sometimes misbehaves can look fine this time."""
+        height, width = sensor_profile.dq.shape
+        entry = IndiAllSkyDbSensorProfileTable.query\
+            .filter(IndiAllSkyDbSensorProfileTable.camera_id == self.camera_id)\
+            .filter(IndiAllSkyDbSensorProfileTable.bitdepth == bitpix)\
+            .filter(IndiAllSkyDbSensorProfileTable.binmode == self.binning)\
+            .filter(IndiAllSkyDbSensorProfileTable.width == width)\
+            .filter(IndiAllSkyDbSensorProfileTable.height == height)\
+            .order_by(IndiAllSkyDbSensorProfileTable.createDate.desc())\
+            .first()
+
+        if entry is None or (entry.data or {}).get('frame_origin') != self._frame_origin():
+            return
+
+        try:
+            old = SensorProfile.read(entry.getFilesystemPath())
+        except (OSError, KeyError, TypeError, ValueError) as e:
+            logger.warning('Unable to read the previous sensor profile: %s', str(e))
+            return
+
+        if old.info.camera == sensor_profile.info.camera:
+            sensor_profile.merge_flags(old)
 
 
     def _cleanup_capture(self):
@@ -2576,11 +2844,16 @@ class IndiAllSkyDarks(object):
             .filter(IndiAllSkyDbCameraTable.id == flush_camera.id)
 
 
+        sensor_profiles = IndiAllSkyDbSensorProfileTable.query\
+            .filter(IndiAllSkyDbSensorProfileTable.camera_id == flush_camera.id)
+
+
         logger.warning('Found %d bad pixel maps to flush', badpixelmaps.count())
         logger.warning('Found %d dark frames to flush', dark_frames.count())
+        logger.warning('Found %d sensor profiles to flush', sensor_profiles.count())
 
 
-        if badpixelmaps.count() == 0 and dark_frames.count() == 0:
+        if badpixelmaps.count() == 0 and dark_frames.count() == 0 and sensor_profiles.count() == 0:
             logger.error('No dark frames found for camera "%s"', flush_camera.name)
             sys.exit(1)
 
@@ -2607,6 +2880,13 @@ class IndiAllSkyDarks(object):
                 filename.unlink()
 
             db.session.delete(dark_frame_entry)
+
+
+        for profile_entry in sensor_profiles:
+            logger.warning('Removing sensor profile: %s', profile_entry.getFilesystemPath())
+            profile_entry.deleteFile()
+
+            db.session.delete(profile_entry)
 
 
         db.session.commit()
