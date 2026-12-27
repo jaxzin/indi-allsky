@@ -296,7 +296,7 @@ source virtualenv/indi-allsky/bin/activate
 
 ## Calculating darks from a sensor profile
 
-A dark library needs a set of darks for every gain, exposure and temperature. A **sensor profile** needs one capture run of about 36 minutes. indi-allsky then calculates a matching dark for each picture, whatever its gain, exposure and temperature.
+A dark library needs a set of darks for every gain, exposure and temperature. A **sensor profile** needs one capture run: about 36 minutes of exposures, and then the calculation. indi-allsky then calculates a matching dark for each picture, whatever its gain, exposure and temperature.
 
 The profile stores how each pixel starts (its offset) and how fast its dark signal grows. It also lists the pixels that cannot be corrected reliably.
 

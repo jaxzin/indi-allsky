@@ -6540,6 +6540,7 @@ class Fits2JpegView(BaseView):
 
 
         p_config = self.indi_allsky_config.copy()
+        p_config['CCD_TEMP_SCRIPT'] = ''  # the FITS header has the temperature of the picture
 
 
         try:
