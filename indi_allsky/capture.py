@@ -203,6 +203,14 @@ class CaptureWorker(Process):
     )
 
 
+    capture_mode_night = 'standard'
+
+    fast_exposure_run = None         # (exposure, gain, binning) while the driver is taking fast exposures
+    fast_exposure_frames = 0         # images received in this run
+    fast_exposure_stopping = False   # the exposure in progress is the last one
+    fast_exposure_fallback = False   # use standard capture until the camera is reconfigured
+
+
     def __init__(
         self,
         idx,
@@ -285,6 +293,8 @@ class CaptureWorker(Process):
         self.sqm_tasks_time = now_time + min(300, self.sqm_tasks_offset)  # take SQM exposure 5 minutes (or less) after starting
 
         self.exposure_timeout = self.config.get('CCD_EXPOSURE_TIMEOUT', 330)
+
+        self.capture_mode_night = self.config.get('CAPTURE_MODE_NIGHT', 'standard')
 
 
         if self.config['IMAGE_FOLDER']:
@@ -561,7 +571,7 @@ class CaptureWorker(Process):
                     time.sleep(31)  # prime number
                     continue
 
-                elif not self.night and not self.config.get('DAYTIME_CAPTURE'):
+                elif not self.night and not self.config.get('DAYTIME_CAPTURE') and not self.fast_exposure_run:
                     logger.info('Daytime capture disabled')
                     self.generate_timelapse_flag = False
 
@@ -608,6 +618,9 @@ class CaptureWorker(Process):
                         self.indiclient.abortCcdExposure()
                         exposure_aborted = True
 
+                        if self.fast_exposure_run:
+                            self._fastExposureFallback('Fast exposure stopped responding.  Using standard capture until the next day/night change.')
+
 
                 # Loop to run for 11 seconds (prime number)
                 loop_end = time.time() + 11
@@ -622,7 +635,25 @@ class CaptureWorker(Process):
                     last_camera_ready = camera_ready
 
 
-                    if not exposure_aborted:
+                    if self.fast_exposure_run:
+                        # The driver is starting exposures on its own
+                        frame_received, camera_ready, exposure_state = self._checkFastExposure(now_time)
+
+                        if frame_received:
+                            logger.info('Fast exposure received, %0.4fs since the last', now_time - frame_start_time)
+                            camera_ready_time = now_time
+                            frame_start_time = now_time
+
+                        if not camera_ready:
+                            continue
+
+                        # run is over, start the next exposure without waiting
+                        waiting_for_frame = False
+                        next_frame_time = now_time + self.add_period_delay
+
+                        if not self.night and not self.config.get('DAYTIME_CAPTURE'):
+                            break
+                    elif not exposure_aborted:
                         camera_ready, exposure_state = self.indiclient.getCcdExposureStatus()
 
                         if waiting_for_frame and not camera_ready:
@@ -754,12 +785,7 @@ class CaptureWorker(Process):
 
                         if not self.sqm_camera_enable or self.focus_mode:
                             # Normal exposure
-                            self.shoot(
-                                self._expUtils.EXPOSURE_NEXT,
-                                self._expUtils.GAIN_NEXT,
-                                self._expUtils.BINNING_NEXT,
-                                sync=False,
-                            )
+                            self.shootNext()
                         else:
                             # SQM exposures enabled
                             if now_time > self.sqm_tasks_time:
@@ -793,24 +819,14 @@ class CaptureWorker(Process):
                                         waiting_for_sqm_frame = True
                                     else:
                                         # Normal exposure during day
-                                        self.shoot(
-                                            self._expUtils.EXPOSURE_NEXT,
-                                            self._expUtils.GAIN_NEXT,
-                                            self._expUtils.BINNING_NEXT,
-                                            sync=False,
-                                        )
+                                        self.shootNext()
 
 
                                 # set next SQM exposure time
                                 self.sqm_tasks_time = now_time + self.sqm_tasks_offset
                             else:
                                 # Normal exposure
-                                self.shoot(
-                                    self._expUtils.EXPOSURE_NEXT,
-                                    self._expUtils.GAIN_NEXT,
-                                    self._expUtils.BINNING_NEXT,
-                                    sync=False,
-                                )
+                                self.shootNext()
 
 
                         camera_ready = False
@@ -818,30 +834,7 @@ class CaptureWorker(Process):
                         waiting_for_frame_busy_seen = False
 
 
-                        # if the image queue grows too large, introduce delays to new exposures
-                        image_queue_size = self.image_q.qsize()
-                        if image_queue_size > 0:
-                            logger.warning('Image queue depth: %d', image_queue_size)
-
-
-                        if image_queue_size <= self.image_queue_min:
-                            if self.add_period_delay > 0:
-                                logger.warning('IMAGE QUEUE UNDER MINIMUM: %d *** REMOVING DELAY BETWEEN EXPOSURES ***', image_queue_size)
-                                self.add_period_delay = 0.0
-                        elif image_queue_size >= self.image_queue_max:
-                            if self.night:
-                                self.add_period_delay = (image_queue_size / self.image_queue_max) * self.config['EXPOSURE_PERIOD'] * self.image_queue_backoff
-                            else:
-                                self.add_period_delay = (image_queue_size / self.image_queue_max) * self.config['EXPOSURE_PERIOD_DAY'] * self.image_queue_backoff
-
-                            logger.warning('IMAGE QUEUE MAXIMUM EXCEEDED: %d *** ADDING ADDITIONAL %0.3fs DELAY BETWEEN EXPOSURES ***', image_queue_size, self.add_period_delay)
-
-                            self._miscDb.addNotification(
-                                NotificationCategory.WORKER,
-                                'image_queue_depth',
-                                'Image queue exceeded maximum threshold depth.  System processing might be degraded.',
-                                expire=timedelta(hours=1),
-                            )
+                        self._updateQueueDelay()
 
 
                         if self.focus_mode:
@@ -1017,6 +1010,9 @@ class CaptureWorker(Process):
 
         # configuration needs to be performed before getting CCD_INFO
         self.indiclient.configureCcdDevice(self.indi_config)  # night config by default
+
+        if self.config.get('CAMERA_INTERFACE') == 'indi':
+            self.indiclient.resetFastExposure()
 
 
         # Get Properties
@@ -1644,14 +1640,19 @@ class CaptureWorker(Process):
         self._miscDb.setState('WATCHDOG', int(now_time))
 
 
+        if self._periodicTasksNeedIdleCamera():
+            self.indiclient.configureCcdDevice(self.indi_config)
+
+
+    def _periodicTasksNeedIdleCamera(self):
+        # There is a bug in the ASI120M* camera that causes exposures to fail on gain changes
+        # The indi_asi_ccd server will switch the camera to 8-bit mode to try to correct
         if self.camera_server in ['indi_asi_ccd']:
-            # There is a bug in the ASI120M* camera that causes exposures to fail on gain changes
-            # The indi_asi_ccd server will switch the camera to 8-bit mode to try to correct
-            if self.camera_name.startswith('ZWO CCD ASI120'):
-                self.indiclient.configureCcdDevice(self.indi_config)
+            return self.camera_name.startswith('ZWO CCD ASI120')
         elif self.camera_server in ['indi_asi_single_ccd']:
-            if self.camera_name.startswith('ZWO ASI120'):
-                self.indiclient.configureCcdDevice(self.indi_config)
+            return self.camera_name.startswith('ZWO ASI120')
+
+        return False
 
 
     def getCcdTemperature(self):
@@ -2032,6 +2033,7 @@ class CaptureWorker(Process):
             return
 
         self.reconfigure_camera = False
+        self.fast_exposure_fallback = False  # try again
 
 
         if self.night:
@@ -2359,6 +2361,155 @@ class CaptureWorker(Process):
         db.session.commit()
 
         self.video_q.put({'task_id' : task.id})
+
+
+    def _updateQueueDelay(self):
+        # if the image queue grows too large, introduce delays to new exposures
+        image_queue_size = self.image_q.qsize()
+        if image_queue_size > 0:
+            logger.warning('Image queue depth: %d', image_queue_size)
+
+
+        if image_queue_size <= self.image_queue_min:
+            if self.add_period_delay > 0:
+                logger.warning('IMAGE QUEUE UNDER MINIMUM: %d *** REMOVING DELAY BETWEEN EXPOSURES ***', image_queue_size)
+                self.add_period_delay = 0.0
+        elif image_queue_size >= self.image_queue_max:
+            if self.night:
+                self.add_period_delay = (image_queue_size / self.image_queue_max) * self.config['EXPOSURE_PERIOD'] * self.image_queue_backoff
+            else:
+                self.add_period_delay = (image_queue_size / self.image_queue_max) * self.config['EXPOSURE_PERIOD_DAY'] * self.image_queue_backoff
+
+            logger.warning('IMAGE QUEUE MAXIMUM EXCEEDED: %d *** ADDING ADDITIONAL %0.3fs DELAY BETWEEN EXPOSURES ***', image_queue_size, self.add_period_delay)
+
+            self._miscDb.addNotification(
+                NotificationCategory.WORKER,
+                'image_queue_depth',
+                'Image queue exceeded maximum threshold depth.  System processing might be degraded.',
+                expire=timedelta(hours=1),
+            )
+
+
+    def shootNext(self):
+        exposure = self._expUtils.EXPOSURE_NEXT
+        gain = self._expUtils.GAIN_NEXT
+        binning = self._expUtils.BINNING_NEXT
+
+        if not self._useFastExposure(exposure):
+            self.shoot(exposure, gain, binning, sync=False)
+            return
+
+
+        logger.info('Starting fast exposures: %0.6fs (gain %0.3f / bin %d)', exposure, gain, binning)
+        self.indiclient.startFastExposure(exposure, gain, binning)
+
+        self.fast_exposure_run = (exposure, gain, binning)
+        self.fast_exposure_frames = 0
+        self.fast_exposure_stopping = False
+
+
+    def _useFastExposure(self, exposure):
+        if self.capture_mode_night != 'fast' or not self.night or self.focus_mode:
+            return False
+
+        if self.fast_exposure_fallback:
+            return False
+
+        if self.add_period_delay > 0:
+            # image processing needs to catch up
+            return False
+
+        if exposure < self.config['EXPOSURE_PERIOD']:
+            return False
+
+
+        if self.config['CAMERA_INTERFACE'] != 'indi' or not self.indiclient.supportsFastExposure():
+            self._fastExposureFallback('Fast exposure is not supported by this camera.  Using standard capture.')
+            return False
+
+        if self.config.get('CAPTURE_HOOK_PRE'):
+            # there is no time between exposures to run the script
+            self._fastExposureFallback('Fast exposure cannot be used with a pre-capture script.  Using standard capture.')
+            return False
+
+        return True
+
+
+    def _checkFastExposure(self, now_time):
+        # returns if a new frame was received, if the run is over, and the exposure state
+        frames, finished, exposure_state = self.indiclient.getFastExposureStatus()
+
+        frame_received = frames > self.fast_exposure_frames
+        self.fast_exposure_frames = frames
+
+
+        if finished:
+            self.indiclient.disableFastExposure()
+            self.fast_exposure_run = None
+            self._updateQueueDelay()
+            return frame_received, True, exposure_state
+
+
+        if exposure_state == 'ALERT':
+            self._fastExposureFallback('The camera could not keep up with fast exposure.  Using standard capture until the next day/night change.')
+            return frame_received, True, exposure_state
+
+
+        if self.fast_exposure_stopping:
+            return frame_received, False, exposure_state
+
+
+        if frame_received:
+            self._updateQueueDelay()
+
+            if now_time > self.periodic_tasks_time and not self._periodicTasksNeedIdleCamera():
+                self._periodic_tasks()
+
+
+        if self._fastExposureNeedsStop(now_time):
+            self.indiclient.stopFastExposure()
+            self.fast_exposure_stopping = True
+        elif frame_received:
+            self.indiclient.refillFastExposure()
+
+        return frame_received, False, exposure_state
+
+
+    def _fastExposureNeedsStop(self, now_time):
+        # anything that needs an idle camera or different camera settings
+        if self._shutdown or self.reconfigure_camera or self.update_time_offset:
+            return True
+
+        if self.add_period_delay > 0:
+            return True
+
+        if self.fast_exposure_run != (self._expUtils.EXPOSURE_NEXT, self._expUtils.GAIN_NEXT, self._expUtils.BINNING_NEXT):
+            return True
+
+        if now_time > self.periodic_tasks_time and self._periodicTasksNeedIdleCamera():
+            return True
+
+        if self.sqm_camera_enable and now_time > self.sqm_tasks_time:
+            return bool(self.astro_av[constants.ASTRO_SUN_ALT] <= -18.0 or self.sqm_camera_enable_day)
+
+        return False
+
+
+    def _fastExposureFallback(self, message):
+        logger.error(message)
+
+        self.fast_exposure_fallback = True
+
+        if self.fast_exposure_run:
+            self.indiclient.disableFastExposure()
+            self.fast_exposure_run = None
+
+        self._miscDb.addNotification(
+            NotificationCategory.CAMERA,
+            'fast_exposure',
+            message,
+            expire=timedelta(hours=12),
+        )
 
 
     def shoot(self, exposure, gain, binning, sync=True, timeout=None, sqm_exposure=False):

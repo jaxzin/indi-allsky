@@ -1,4 +1,5 @@
 import time
+import threading
 #import math
 import re
 import io
@@ -35,6 +36,12 @@ app = create_app()
 
 
 class IndiClient(PyIndi.BaseClient):
+
+    # The driver keeps exposing on its own during a fast exposure run, even if this
+    # process dies.  Give it a small number of frames and top it up as they arrive.
+    fast_exposure_count = 10
+    fast_exposure_refill = 5
+
 
     __state_to_str_p = {
         PyIndi.IPS_IDLE  : 'IDLE',
@@ -142,6 +149,14 @@ class IndiClient(PyIndi.BaseClient):
         self._sqm_exposure = False
 
         self.exposureStartTime = 0
+
+        # Fast exposure run, updated by the PyIndi callback thread
+        self._fast_exposure_lock = threading.Lock()
+        self._fast_exposure_active = False
+        self._fast_exposure_finished = False
+        self._fast_exposure_frames = 0
+        self._fast_exposure_remaining = 0
+        self._ctl_fast_count = None
 
         self._disconnected = False
         self._ccd_removed = False
@@ -349,7 +364,7 @@ class IndiClient(PyIndi.BaseClient):
                 return
 
 
-            self.processBlob(p_blob[0])
+            self.receiveBlob(p_blob[0])
         elif p.getType() == PyIndi.INDI_NUMBER:
             #p_number = PyIndi.PropertyNumber(p)
             #logger.info("new Number %s for %s", p_number.getName(), p_number.getDeviceName())
@@ -373,7 +388,7 @@ class IndiClient(PyIndi.BaseClient):
     def newBLOB(self, bp):
         # legacy INDI 1.x.x code path
         #logger.info("new BLOB %s", bp.name)
-        self.processBlob(bp)
+        self.receiveBlob(bp)
 
     def newSwitch(self, svp):
         # legacy INDI 1.x.x code path
@@ -394,6 +409,16 @@ class IndiClient(PyIndi.BaseClient):
         # legacy INDI 1.x.x code path
         #logger.info("new Light %s for %s", lvp.name, lvp.device)
         pass
+
+
+    def receiveBlob(self, blob):
+        received_time = time.time()
+
+        try:
+            self.processBlob(blob)
+        finally:
+            # count the frame even if it could not be saved, the camera has moved on
+            self._fastExposureFrameReceived(received_time)
 
 
     def processBlob(self, blob):
@@ -1112,6 +1137,103 @@ class IndiClient(PyIndi.BaseClient):
         return camera_ready, exposure_state
 
 
+    ### Fast exposure: the driver starts the next exposure by itself, before it sends the last image.
+    ###
+    ### CCD_EXPOSURE cannot be used to follow a run.  The driver reports it complete between
+    ### frames, and before the image has been sent.  Images are counted as they arrive instead.
+
+    def supportsFastExposure(self):
+        for name, ctl_type in (('CCD_FAST_TOGGLE', 'switch'), ('CCD_FAST_COUNT', 'number')):
+            try:
+                ctl = self.get_control(self.ccd_device, name, ctl_type, timeout=2.0)
+            except TimeOutException:
+                logger.warning('Fast exposure not supported: no %s control', name)
+                return False
+
+            if ctl.getPermission() == PyIndi.IP_RO:
+                logger.warning('Fast exposure not supported: %s is read only', name)
+                return False
+
+        return True
+
+
+    def resetFastExposure(self):
+        # The switch stays on in the driver if this process died during a run
+        ctl = self.ccd_device.getSwitch('CCD_FAST_TOGGLE')
+
+        if ctl and any(s.getName() == 'INDI_ENABLED' and s.getState() == PyIndi.ISS_ON for s in ctl):
+            logger.warning('Fast exposure was left enabled, disabling')
+            self.disableFastExposure()
+
+
+    def startFastExposure(self, exposure, gain, binning):
+        # camera must be idle
+        self.set_switch(self.ccd_device, 'CCD_FAST_TOGGLE', on_switches=['INDI_ENABLED'])
+        self._setFastExposureCount(self.fast_exposure_count)
+
+        with self._fast_exposure_lock:
+            self._fast_exposure_active = True
+            self._fast_exposure_finished = False
+            self._fast_exposure_frames = 0
+            self._fast_exposure_remaining = self.fast_exposure_count
+
+        self.setCcdExposure(exposure, gain, binning, sync=False)
+
+
+    def getFastExposureStatus(self):
+        # returns the number of images received, if the last image has been received, and the exposure state
+        with self._fast_exposure_lock:
+            frames = self._fast_exposure_frames
+            finished = self._fast_exposure_finished
+
+        _, exposure_state = self.ctl_ready(self._ctl_ccd_exposure)
+
+        return frames, finished, exposure_state
+
+
+    def refillFastExposure(self):
+        with self._fast_exposure_lock:
+            if self._fast_exposure_remaining > self.fast_exposure_refill:
+                return
+
+            self._fast_exposure_remaining = self.fast_exposure_count
+
+        self._setFastExposureCount(self.fast_exposure_count)
+
+
+    def stopFastExposure(self):
+        # the exposure in progress completes normally and is the last one
+        self._setFastExposureCount(1)
+
+
+    def disableFastExposure(self):
+        # The driver aborts any exposure in progress when this is switched off
+        with self._fast_exposure_lock:
+            self._fast_exposure_active = False
+
+        self.set_switch(self.ccd_device, 'CCD_FAST_TOGGLE', on_switches=['INDI_DISABLED'])
+
+
+    def _setFastExposureCount(self, count):
+        self._ctl_fast_count = self.set_number(self.ccd_device, 'CCD_FAST_COUNT', {'FRAMES': count}, sync=False)
+
+
+    def _fastExposureFrameReceived(self, received_time):
+        with self._fast_exposure_lock:
+            if not self._fast_exposure_active:
+                return
+
+            self._fast_exposure_frames += 1
+            self._fast_exposure_remaining -= 1
+
+            # The driver sets the count to idle after the last exposure, before it sends the image
+            if self._ctl_fast_count.getState() == PyIndi.IPS_IDLE:
+                self._fast_exposure_finished = True
+
+        # the next exposure is already in progress
+        self.exposureStartTime = received_time
+
+
     def abortCcdExposure(self):
         logger.warning('Aborting exposure')
 
@@ -1698,7 +1820,10 @@ class IndiClient(PyIndi.BaseClient):
         while not ctl:
             ctl = getattr(device, attr)(name)
 
-            if not ctl and 0 < timeout < time.time() - started:
+            if ctl:
+                break
+
+            if 0 < timeout < time.time() - started:
                 raise TimeOutException('Timeout finding control {0}'.format(name))
 
             time.sleep(0.1)

@@ -116,6 +116,7 @@ def get_base_payload():
         'CCD_EXPOSURE_TIMEOUT': 330,
         'CCD_BIT_DEPTH': 16,
         'EXPOSURE_PERIOD': 15.0,
+        'CAPTURE_MODE_NIGHT': 'standard',
         'EXPOSURE_PERIOD_DAY': 15.0,
         'CAMERA_SQM__ENABLE': False,
         'CAMERA_SQM__ENABLE_DAY': False,
@@ -931,6 +932,38 @@ def test_ajax_config_view_success_and_reload(flask_app, config_db):
                 assert res_warn.status_code == 200
                 data_warn = res_warn.get_json()
                 assert 'Allsky Map Ping Warning' in data_warn['success-message']
+
+
+def test_ajax_config_view_capture_mode_night(flask_app, config_db):
+    client = flask_app.test_client()
+    payload = get_base_payload()
+    payload['ALLSKYMAP__ENABLE'] = False
+    for key in (
+        'IMAGE_LABEL_TEMPLATE', 'WEB_STATUS_TEMPLATE', 'YOUTUBE__TITLE_TEMPLATE',
+        'ADSB__AIRCRAFT_LABEL_TEMPLATE', 'SATELLITE_TRACK__SAT_LABEL_TEMPLATE',
+    ):
+        payload[key] = 'AllSky'
+    payload['S3UPLOAD__URL_TEMPLATE'] = 'https://example.com/file'
+    for sensor in 'ABCDEF':
+        payload['TEMP_SENSOR__{0:s}_TITLE_TEMPLATE'.format(sensor)] = 'Temp'
+
+    with patch.dict(flask_app.config, {'LOGIN_DISABLED': True}):
+        with patch('indi_allsky.flask.views.current_user') as mock_user:
+            mock_user.is_admin = True
+            mock_user.username = 'admin'
+
+            payload['CAPTURE_MODE_NIGHT'] = 'invalid_choice'
+            res = client.post('/indi-allsky/ajax/config?camera_id=1', json=payload)
+            assert res.status_code == 400
+            assert 'CAPTURE_MODE_NIGHT' in res.get_json()
+
+            payload['CAPTURE_MODE_NIGHT'] = 'fast'
+            res = client.post('/indi-allsky/ajax/config?camera_id=1', json=payload)
+            assert res.status_code == 200, res.get_json()
+
+    with flask_app.app_context():
+        saved = db.session.query(IndiAllSkyDbConfigTable).order_by(IndiAllSkyDbConfigTable.id.desc()).first()
+        assert saved.data['CAPTURE_MODE_NIGHT'] == 'fast'
 
 
 def test_ajax_allskymap_request_key_view(flask_app, config_db):
