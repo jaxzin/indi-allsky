@@ -179,6 +179,26 @@ def test_calculated_dark_comes_before_a_real_one_with_other_settings(library, ot
     assert _subtracted(_picture(library)) == OFFSET + 100
 
 
+def test_picture_from_a_file_with_the_default_custom_headers(library, tmp_path):
+    """The default configuration replaces the camera name in the header of every picture."""
+    library.profile()
+    path = tmp_path.joinpath('picture.fit')
+    _picture(library).hdulist.writeto(path)
+    camera = SimpleNamespace(
+        id=library.camera.id, name='Test Camera', uuid='calculated-dark', owner='', location='',
+        lensFocalLength=2.5, lensFocalRatio=2.0, data=None,
+    )
+    processor = _processor(FITSHEADERS=[['INSTRUME', 'indi-allsky']], TARGET_ADU=75, CCD_BIT_DEPTH=16)
+    processor.night_av = {constants.NIGHT_NIGHT: True}
+    processor._keogram_store_p = tmp_path
+    processor._dateCalcs = SimpleNamespace(calcDayDate=lambda date: date.date())
+
+    picture = processor._add(path, 10.0, 300.0, 1, datetime(2026, 1, 1), 10.0, camera)
+
+    assert picture.hdulist[0].header['INSTRUME'] == 'indi-allsky'
+    assert 60000 - int(processor._apply_calibration(picture)[0, 0]) == OFFSET + 100
+
+
 def test_bad_pixel_map_goes_with_a_real_dark_only(library):
     library.profile()
     library.dark(900, model=IndiAllSkyDbBadPixelMapTable)
@@ -222,7 +242,6 @@ def test_newest_active_profile_is_used(library):
 
 
 REFUSED = {
-    'other camera': {'INSTRUME': 'Another Camera'},
     'other offset': {'OFFSET': 20},
     'other white balance': {'WB_R': 60},
     'other size': {'shape': (4, 8)},
