@@ -74,10 +74,10 @@ def test_mask_holds_bad_pixels_but_not_stable_hot_ones():
 
 
 @pytest.mark.parametrize('field, value', [
-    ('camera', 'Other'), ('bitdepth', 12), ('binning', 2), ('offset', 20), ('white_balance', (50.0, 75.0)), ('shape', (12, 8)),
+    ('bitdepth', 12), ('binning', 2), ('offset', 20), ('white_balance', (50.0, 75.0)), ('shape', (12, 8)),
 ])
 def test_mismatch_names_what_differs(field, value):
-    same = dict(camera='Test Camera', bitdepth=16, binning=1, offset=10, white_balance=(55.0, 75.0), shape=SHAPE)
+    same = dict(bitdepth=16, binning=1, offset=10, white_balance=(55.0, 75.0), shape=SHAPE)
     p = make_profile()
     assert p.mismatch(**same) is None
     assert field.replace('_', ' ') in p.mismatch(**dict(same, **{field: value}))
@@ -155,6 +155,6 @@ def test_gain_scale_survives_the_file_and_converts_the_setting():
 
 
 def test_camera_settings_from_a_header():
-    header = fits.Header({'INSTRUME': 'Cam ', 'OFFSET': 10, 'WB_R': 55, 'WB_B': 75})
-    assert camera_settings(header, 16, 1) == dict(camera='Cam', bitdepth=16, binning=1, offset=10.0, white_balance=(55.0, 75.0))
-    assert camera_settings(fits.Header(), -32, 2) == dict(camera='', bitdepth=32, binning=2, offset=0.0, white_balance=(0.0, 0.0))
+    header = fits.Header({'OFFSET': 10, 'WB_R': 55, 'WB_B': 75})
+    assert camera_settings(header, 16, 1) == dict(bitdepth=16, binning=1, offset=10.0, white_balance=(55.0, 75.0))
+    assert camera_settings(fits.Header(), -32, 2) == dict(bitdepth=32, binning=2, offset=0.0, white_balance=(0.0, 0.0))

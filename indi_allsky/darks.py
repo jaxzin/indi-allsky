@@ -1297,6 +1297,7 @@ class IndiAllSkyDarks(object):
             max_exposure,
             switch_gain=switch_gain,
             full_level=2 ** self.bitmax - 1 if self.bitmax else None,
+            camera=str(header.get('INSTRUME', '')).strip(),
             **camera_settings(header, bitpix, self.binning),
         )
 
