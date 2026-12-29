@@ -60,7 +60,6 @@ def tenth_decibels(gain, scale):
 def camera_settings(header, bitpix, binning):
     """The settings a profile must share with a picture, from the picture's header.  Zero stands for one the camera does not report."""
     return {
-        'camera': str(header.get('INSTRUME', '')).strip(),
         'bitdepth': abs(int(bitpix)),
         'binning': int(binning),
         'offset': float(header.get('OFFSET', 0)),
@@ -151,11 +150,13 @@ class SensorProfile:
         return dark
 
 
-    def mismatch(self, camera, bitdepth, binning, offset, white_balance, shape):
-        """Why this profile does not fit a picture, or None when it does."""
+    def mismatch(self, bitdepth, binning, offset, white_balance, shape):
+        """Why this profile does not fit a picture, or None when it does.
+
+        The caller picks a profile of the right camera: the name in a picture's header can be a custom one.
+        """
         i = self.info
         for name, mine, theirs in (
-            ('camera', i.camera, camera),
             ('bitdepth', i.bitdepth, bitdepth),
             ('binning', i.binning, binning),
             ('offset', i.offset, offset),
