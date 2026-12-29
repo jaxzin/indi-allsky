@@ -1,5 +1,6 @@
 """Darks calculated from a sensor profile while a picture is processed."""
 
+import os
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -99,12 +100,16 @@ def _picture(library, value=60000, dtype=numpy.uint16, shape=SHAPE, exposure=10.
     )
 
 
-def _calibrate(i_ref, sensor_temperature=20.0, **config):
+def _processor(sensor_temperature=20.0, **config):
     processor = ImageProcessor.__new__(ImageProcessor)
     processor.config = {'IMAGE_CALIBRATE_DARK_PROFILE': True, **config}
     processor.sensors_temp_av = {constants.SENSOR_TEMP_CCD_TEMP: sensor_temperature}
     processor._max_bit_depth = 16
-    return processor._apply_calibration(i_ref)
+    return processor
+
+
+def _calibrate(i_ref, **options):
+    return _processor(**options)._apply_calibration(i_ref)
 
 
 def _subtracted(i_ref, **options):
@@ -181,6 +186,32 @@ def test_bad_pixel_map_goes_with_a_real_dark_only(library):
     library.dark(77)
     assert _subtracted(_picture(library), IMAGE_CALIBRATE_BPM=True) == 900
     assert _subtracted(_picture(library)) == 77
+
+
+def test_profile_is_read_once_and_again_when_the_file_changes(library, monkeypatch):
+    path = library.profile()
+    reads = []
+    read = SensorProfile.read
+    monkeypatch.setattr(SensorProfile, 'read', lambda *args, **kwargs: reads.append(args) or read(*args, **kwargs))
+    processor = _processor()
+
+    def level(**settings):
+        return 60000 - int(processor._apply_calibration(_picture(library, **settings))[0, 0])
+
+    assert [level(), level(exposure=20.0), level()] == [OFFSET + 100, OFFSET + 200, OFFSET + 100]
+    assert len(reads) == 1
+
+    profile = read(path)
+    profile.offset_high += 50
+    path.unlink()
+    profile.write(path)
+    os.utime(path, (1, 1))
+    assert level() == pytest.approx(OFFSET + 150, abs=5)    # the format rounds
+    assert len(reads) == 2
+
+    path.write_bytes(b'damaged')
+    with pytest.raises(CalibrationNotFound):
+        level()
 
 
 def test_newest_active_profile_is_used(library):
