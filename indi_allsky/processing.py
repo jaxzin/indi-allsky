@@ -1382,6 +1382,19 @@ class ImageProcessor(object):
         return capability_origin(CameraCapabilities.from_camera(camera))
 
 
+    _sensor_profile = None  # the file that was read last, and its contents
+
+
+    def _read_sensor_profile(self, path):
+        """Unpacking a profile takes seconds on a small computer, so keep it until the file changes."""
+        stat = Path(path).stat()
+        source = (str(path), stat.st_mtime_ns, stat.st_size)
+        if self._sensor_profile is None or self._sensor_profile[0] != source:
+            self._sensor_profile = None  # free the memory first
+            self._sensor_profile = (source, SensorProfile.read(path, layers=DARK_LAYERS))
+        return self._sensor_profile[1]
+
+
     def _dark_from_profile(self, i_ref, origin):
         """Return a dark for exactly the settings of a picture, and if it was calculated.
 
@@ -1426,7 +1439,7 @@ class ImageProcessor(object):
 
         path = entry.getFilesystemPath()
         try:
-            profile = SensorProfile.read(path, layers=DARK_LAYERS)
+            profile = self._read_sensor_profile(path)
         except (OSError, KeyError, TypeError, ValueError) as e:
             logger.error('Cannot calculate a dark: %s: %s', path, str(e))
             return None, False
