@@ -1575,6 +1575,39 @@ def test_profile_command_refuses_and_leaves_nothing_behind(profile_darks):
     assert IndiAllSkyDbSensorProfileTable.query.filter_by(camera_id=darks.camera_id).count() == 0
 
 
+def test_profile_reports_its_progress(profile_darks):
+    darks = profile_darks
+    ProfileCamera(darks)
+    reports = []
+    darks._publish_progress = lambda phase, message, current_frame=None: reports.append(SimpleNamespace(
+        phase=phase, frame=current_frame, count=darks.count, percent=darks._progress_percent,
+        remaining=darks._progress_remaining_seconds, exposure=darks._progress_current_exposure,
+        temperature=getattr(darks, '_progress_current_temperature', None),
+    ))
+    darks.profile()
+
+    percent = [report.percent for report in reports]
+    assert percent[0] == 0 and percent == sorted(percent) and 80 < percent[-1] < 100
+    assert reports[0].frame is None and reports[0].remaining > 2000
+    assert (reports[-1].phase, reports[-1].remaining) == ('fitting', 300)
+    frames = [report for report in reports if report.frame]
+    assert [report.frame for report in frames] == list(range(1, 90))
+    assert {report.count for report in frames} == {89}
+    assert (frames[1].phase, frames[1].exposure, frames[1].temperature) == ('capturing', 30, 29)
+
+
+def test_profile_can_be_cancelled_during_the_calculation(profile_darks):
+    darks = profile_darks
+    darks.indiclient = MagicMock()
+    ProfileCamera(darks)
+    with patch('indi_allsky.darks.fit_sensor_profile',
+               side_effect=lambda *args, **kwargs: darks.sigint_handler_main(None, None)):
+        with pytest.raises(KeyboardInterrupt):
+            darks.profile()
+    assert not list(darks.darks_dir.iterdir())
+    assert IndiAllSkyDbSensorProfileTable.query.filter_by(camera_id=darks.camera_id).count() == 0
+
+
 def test_profile_uses_recent_dark_night_images(profile_darks, db):
     darks = profile_darks
     for n, (night, moon, calibrated, adu) in enumerate([(1, 0, 1, 90), (1, 0, 0, 91), (1, 1, 1, 92), (0, 0, 1, 93)]):

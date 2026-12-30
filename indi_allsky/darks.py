@@ -52,10 +52,15 @@ from .temperature import usable_temperature
 from .temperature import wait_for_cooling
 from .sensor_profile import SensorProfile
 from .sensor_profile import camera_settings
+from .sensor_profile_capture import FIT_SECONDS
+from .sensor_profile_capture import IMAGE_OVERHEAD
+from .sensor_profile_capture import PROFILE_TEMP_PREFIX
 from .sensor_profile_capture import SHORT_EXPOSURE
 from .sensor_profile_capture import capture_plan
+from .sensor_profile_capture import capture_seconds
 from .sensor_profile_capture import dark_sky_level
 from .sensor_profile_capture import find_gain_switch
+from .sensor_profile_capture import plan_before_search
 from .sensor_profile_capture import read_noise
 from .sensor_profile_fit import DarkSet
 from .sensor_profile_fit import fit_sensor_profile
@@ -123,7 +128,6 @@ def _falling_temperature_thresholds(
 
 
 MAX_REJECTED_IMAGES = 5
-PROFILE_TEMP_PREFIX = '.profile-'
 PROFILE_FILE_RESERVE = 200000000   # bytes for the finished files
 PROFILE_SKY_IMAGES = 2000
 MAX_COOLING_DRIFT = 2.0  # °C between the images of one cooled set
@@ -132,6 +136,10 @@ MAX_COOLING_DRIFT = 2.0  # °C between the images of one cooled set
 class IndiAllSkyDarks(object):
     _wait_for_cooler = None  # set while a cooler holds its target
     _cooled_temperature = None
+    _stop_at_once = False  # set while there is no exposure that has to end first
+    _profile_seconds = 0.0  # capture time of the sensor profile that is done
+    _progress_percent = None
+    _progress_remaining_seconds = None
 
     def __init__(self):
         # should be inherited by all of the sub-processes
@@ -493,6 +501,8 @@ class IndiAllSkyDarks(object):
                 self.indiclient.abortCcdExposure()
             except Exception as error:
                 logger.warning('Unable to abort the current camera exposure: %s', str(error))
+        if self._stop_at_once:
+            raise KeyboardInterrupt()
 
 
     def _validate_automation_preflight(self, live_capabilities):
@@ -1175,14 +1185,26 @@ class IndiAllSkyDarks(object):
         exposure_info = self.ccd_info['CCD_EXPOSURE']['CCD_EXPOSURE_VALUE']
         shortest_exposure, longest_exposure = float(exposure_info['min']), float(exposure_info['max'])
 
-        # complain about unsuitable settings before taking any image
-        capture_plan(lowest, highest, None, shortest_exposure, longest_exposure)
+        # complains about unsuitable settings before any image is taken
+        search, *later_sets = plan_before_search(lowest, highest, shortest_exposure, longest_exposure)
+        search_images = 0
+        self._profile_seconds = 0.0
 
         probe_exposure = max(SHORT_EXPOSURE, shortest_exposure)
 
         def noise(gain):
-            first, second = [self._take_profile_image(probe_exposure, gain)[0] for _ in range(2)]
-            result = read_noise(first, second)
+            nonlocal search_images
+            pair = []
+            for _ in range(2):
+                self._publish_profile_progress(
+                    'Looking for the gain at which the camera changes its circuit.',
+                    probe_exposure,
+                    gain,
+                    [search[:2] + (max(1, search[2] - search_images),)] + later_sets,
+                )
+                pair.append(self._take_profile_image(probe_exposure, gain)[0])
+                search_images += 1
+            result = read_noise(*pair)
             logger.info('Read noise at gain %0.1f: %0.1f', gain, result)
             return result
 
@@ -1208,13 +1230,21 @@ class IndiAllSkyDarks(object):
             self._format_time(sum(exposure * count for exposure, _, count in plan)),
         )
 
+        self.count = total
         dark_sets = []
         shape = None
-        for exposure, gain, count in plan:
+        for index, (exposure, gain, count) in enumerate(plan):
             frames, temperatures = [], []
             for _ in range(count):
                 done = sum(len(s.frames) for s in dark_sets) + len(frames)
                 logger.info('Starting image %d/%d', done + 1, total)
+                self._publish_profile_progress(
+                    'Taking the images. Keep the camera covered.',
+                    exposure,
+                    gain,
+                    [(exposure, gain, count - len(frames))] + plan[index + 1:],
+                    current_frame=done + 1,
+                )
 
                 data, header, temperature = self._take_profile_image(exposure, gain)
 
@@ -1235,6 +1265,16 @@ class IndiAllSkyDarks(object):
             dark_sets.append(DarkSet(exposure, gain, temperatures, frames))
 
         return dark_sets, header, header['BITPIX']
+
+
+    def _publish_profile_progress(self, message, exposure, gain, sets_left, current_frame=None):
+        remaining = capture_seconds(sets_left) + FIT_SECONDS
+        self._progress_percent = 100.0 * self._profile_seconds / (self._profile_seconds + remaining)
+        self._progress_remaining_seconds = round(remaining)
+        self._progress_current_exposure = exposure
+        self._progress_current_gain = gain
+        self._progress_current_binning = self.binning
+        self._publish_progress('capturing' if sets_left else 'fitting', message, current_frame=current_frame)
 
 
     def _take_profile_image(self, exposure, gain):
@@ -1278,6 +1318,8 @@ class IndiAllSkyDarks(object):
                 raise RuntimeError('A sensor profile needs a camera that reports its temperature')
 
             logger.info('Average adu: %0.2f, camera temperature: %0.1f', data.mean(), temperature)
+            self._progress_current_temperature = temperature
+            self._profile_seconds += exposure + IMAGE_OVERHEAD
             return numpy.array(data, numpy.uint16), header.copy(), temperature
 
 
@@ -1291,15 +1333,21 @@ class IndiAllSkyDarks(object):
         ) / 256 * 2 ** (self.bitmax or bitpix)
 
         logger.info('Fitting the sensor profile, this takes a few minutes')
-        sensor_profile = fit_sensor_profile(
-            dark_sets,
-            sky_level,
-            max_exposure,
-            switch_gain=switch_gain,
-            full_level=2 ** self.bitmax - 1 if self.bitmax else None,
-            camera=str(header.get('INSTRUME', '')).strip(),
-            **camera_settings(header, bitpix, self.binning),
-        )
+        self._publish_profile_progress('All images are taken. The calculation takes a few minutes.', None, None, [])
+        self._stop_at_once = True
+        try:
+            self._check_shutdown()
+            sensor_profile = fit_sensor_profile(
+                dark_sets,
+                sky_level,
+                max_exposure,
+                switch_gain=switch_gain,
+                full_level=2 ** self.bitmax - 1 if self.bitmax else None,
+                camera=str(header.get('INSTRUME', '')).strip(),
+                **camera_settings(header, bitpix, self.binning),
+            )
+        finally:
+            self._stop_at_once = False
 
         height, width = sensor_profile.dq.shape
         self._keep_known_bad_pixels(sensor_profile, bitpix)
@@ -1820,6 +1868,8 @@ class IndiAllSkyDarks(object):
             'capture_profile': self.capture_profile,
             'current_frame': current_frame,
             'current_frame_count': self.count,
+            'percent': self._progress_percent,
+            'remaining_seconds': self._progress_remaining_seconds,
         }
         self.progress_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temporary_name = None

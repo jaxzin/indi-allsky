@@ -3,6 +3,7 @@
 import copy
 import re
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from passlib.hash import argon2
@@ -17,6 +18,7 @@ from indi_allsky.flask.models import (
     IndiAllSkyDbConfigTable,
     IndiAllSkyDbDarkFrameTable,
     IndiAllSkyDbImageTable,
+    IndiAllSkyDbSensorProfileTable,
     IndiAllSkyDbStateTable,
     IndiAllSkyDbTaskQueueTable,
     IndiAllSkyDbUserTable,
@@ -277,7 +279,62 @@ def test_selection_of_another_camera_does_not_change_the_coverage_shown(dark_pag
         assert (status, answer['error']) == (400, 'Select at least one library item.')
 
 
-@pytest.mark.parametrize('action', ('plan', 'start', 'flush', 'eligibility'))
+def test_sensor_measurement_needs_a_covered_camera_with_a_temperature(dark_page):
+    start = {'camera_id': dark_page.camera_id, 'camera_covered': True}
+
+    status, answer = dark_page.post('profile', **start)
+    assert (status, 'temperature' in answer['error']) == (400, True)
+
+    dark_page.add_image(timedelta(minutes=1), 20.0)
+    status, answer = dark_page.post('profile', **{**start, 'camera_covered': False})
+    assert (status, 'covered' in answer['error']) == (400, True)
+
+    dark_page.configure(CCD_CONFIG={
+        period: {'GAIN': 0, 'BINNING': 2} for period in ('NIGHT', 'MOONMODE', 'DAY')
+    })
+    status, answer = dark_page.post('profile', **start)
+    assert (status, 'highest gain' in answer['error']) == (400, True)
+
+    dark_page.configure(CCD_CONFIG={'NIGHT': {'GAIN': 300, 'BINNING': 2}})
+    status, started = dark_page.post('profile', **start)
+    assert (status, started['operation'], started['status']) == (200, 'profile', 'queued'), started
+    task = IndiAllSkyDbTaskQueueTable.query.filter_by(id=started['task_id']).one()
+    assert task.data['binning'] == 2 and 30 * 60 < task.data['estimated_seconds'] < 60 * 60
+
+    # only one run at a time, whatever its kind
+    assert dark_page.post('profile', **start)[0] == 409
+
+
+def test_page_offers_the_sensor_measurement(dark_page):
+    page = dark_page.client.get('/indi-allsky/darks').get_data(as_text=True)
+    assert 'id="dark-profile-error"' in page and 'id="dark-profile-start"' not in page
+
+    dark_page.add_image(timedelta(minutes=1), 20.0)
+    page = dark_page.client.get('/indi-allsky/darks').get_data(as_text=True)
+    assert 'id="dark-profile-start"' in page and 'not been measured yet' in page
+
+    db.session.add(IndiAllSkyDbSensorProfileTable(
+        filename='darks/profile_test.fit', camera_id=dark_page.camera_id, bitdepth=16, binmode=1, temp=21.5,
+        data={'masked_pixels': 1},
+    ))
+    db.session.commit()
+    page = dark_page.client.get('/indi-allsky/darks').get_data(as_text=True)
+    assert 'last measurement is missing' in page
+
+    folder = Path(dark_page.entry.data['IMAGE_FOLDER']).joinpath('darks')
+    folder.mkdir(exist_ok=True)
+    folder.joinpath('profile_test.fit').touch()
+    page = dark_page.client.get('/indi-allsky/darks').get_data(as_text=True)
+    assert 'at 21.5°C · 1 unreliable pixel\n' in page and 'id="dark-profile-disabled"' in page
+
+    dark_page.configure(IMAGE_CALIBRATE_DARK_PROFILE=True)
+    page = dark_page.client.get('/indi-allsky/darks').get_data(as_text=True)
+    assert 'id="dark-profile-disabled"' not in page
+    IndiAllSkyDbSensorProfileTable.query.delete()
+    db.session.commit()
+
+
+@pytest.mark.parametrize('action', ('plan', 'start', 'profile', 'flush', 'eligibility'))
 @pytest.mark.parametrize('payload', (['x'], 'text', 123, True, None))
 def test_request_that_is_not_an_object_is_refused(dark_page, action, payload):
     response = dark_page.client.post(URL + action, json=payload)

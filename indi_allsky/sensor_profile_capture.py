@@ -14,6 +14,10 @@ WIDE_RANGE = 600            # a wider range than this in steps of 0.1 dB is not 
 SWITCH_DROP = 0.8           # noise relative to one step before
 NOISE_CROP = 1024
 DARK_SKY_PERCENTILE = 10
+SEARCH_IMAGES = 40          # how many the search for the gain switch usually takes
+IMAGE_OVERHEAD = 2.0        # seconds to read and store an image
+FIT_SECONDS = 300.0         # on a small computer
+PROFILE_TEMP_PREFIX = '.profile-'
 NEAR_LONGEST = 0.5          # share of the longest exposure from which a night picture tells about it
 
 
@@ -88,6 +92,20 @@ def capture_plan(lowest, highest, below_switch, shortest_exposure, longest_expos
     if below_switch is None or lowest < below_switch:
         plan.append((short, lowest, 10))
     return plan
+
+
+def capture_seconds(plan):
+    """About how long the sets of a plan take."""
+    return sum(count * (exposure + IMAGE_OVERHEAD) for exposure, _, count in plan)
+
+
+def plan_before_search(lowest, highest, shortest_exposure, longest_exposure):
+    """The most that can be needed while it is not known where the gain switch is, search included.
+
+    Raises a ValueError for a camera or settings a profile cannot be measured with.
+    """
+    plan = capture_plan(lowest, highest, highest, shortest_exposure, longest_exposure)
+    return [(max(SHORT_EXPOSURE, shortest_exposure), highest, SEARCH_IMAGES)] + plan
 
 
 def dark_sky_level(pictures, highest, max_exposure, target_adu):

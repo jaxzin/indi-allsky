@@ -20,6 +20,13 @@ def configure_capture(capture, manifest):
     if not isinstance(manifest, dict) or not manifest.get('automation'):
         raise ValueError('Invalid automation manifest')
 
+    if manifest.get('operation') == 'profile':
+        capture.automation_manifest = manifest
+        capture.progress_file = manifest['progress_file']
+        capture.capture_profile = 'night'
+        capture.binning = manifest['binning']
+        return 'profile'
+
     method = str(manifest.get('method') or '')
     if method not in ('average', 'sigmaclip'):
         raise ValueError('Invalid dark stacking method')

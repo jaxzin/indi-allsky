@@ -313,7 +313,9 @@ The profile stores how each pixel starts (its offset) and how fast its dark sign
 
 1. **Cover the camera so that no light reaches it.** Use an opaque cap, and add foil or a thick dark cloth around a dome. A light leak becomes part of every calculated dark. A run at night is safest.
 2. **Let the camera get warm.** Run it at the temperature of your warmest nights or a little above, and do not cool it. Hot pixels stand out more in a warm sensor, and calculated darks are most accurate near the temperature of the run.
-3. **Capture the profile.** Leave the camera alone until the command ends.
+3. **Capture the profile.** On the web page, open **Info → Dark Library → Library Builder**, go to **Calculated Darks**, confirm that the camera is covered, and select **Measure the sensor**. Normal capture pauses and starts again by itself. You can follow the progress there, and cancel. Nothing is saved if you cancel.
+
+    You can also use the command line. Leave the camera alone until the command ends.
 
     **Debian Package Installations:**
     ```bash
@@ -349,6 +351,8 @@ You do not choose gains or exposures. The command first looks for a **gain switc
 | Lowest gain of the camera | 1 s | 10 | The part of the offset that does not change with gain |
 
 A camera without a gain switch skips the two sets below the switch. Exposures are shorter if the camera cannot expose that long.
+
+The web page uses the binning of your night images and the full bit depth of the image files. Use the command line if your camera needs another binning or `--bitmax`.
 
 `--Binning` and `--bitmax` work as for the other commands. The options that plan a dark library, such as `--Count`, `--Time_delta` and `--gains`, have no effect.
 

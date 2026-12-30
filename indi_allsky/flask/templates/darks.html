@@ -294,11 +294,13 @@
 
 }
 
-#dark-cover-confirmation {
+#dark-cover-confirmation,
+label[for="dark-profile-covered"] {
     color: var(--color-base-content);
 }
 
-#dark-camera-covered {
+#dark-camera-covered,
+.dark-cover-checkbox {
     color: var(--color-base-content) !important;
     background-color: color-mix(in oklab, var(--color-warning) 12%, var(--color-base-100)) !important;
     border: 2px solid color-mix(in oklab, var(--color-warning) 70%, var(--color-base-content)) !important;
@@ -306,7 +308,8 @@
     opacity: 1 !important;
 }
 
-#dark-camera-covered:checked {
+#dark-camera-covered:checked,
+.dark-cover-checkbox:checked {
     color: var(--color-success-content) !important;
     background-color: var(--color-success) !important;
     border-color: var(--color-success) !important;
@@ -1812,6 +1815,7 @@
 var camera_id = {{ camera_id }};
 const darkPlanUrl = "{{ url_for('indi_allsky.ajax_darks_plan_view') }}";
 const darkStartUrl = "{{ url_for('indi_allsky.ajax_darks_start_view') }}";
+const darkProfileUrl = "{{ url_for('indi_allsky.ajax_darks_profile_view') }}";
 const darkFlushUrl = "{{ url_for('indi_allsky.ajax_darks_flush_view') }}";
 const darkEligibilityUrl = "{{ url_for('indi_allsky.ajax_darks_eligibility_view') }}";
 const darkStatusUrlTemplate = "{{ url_for('indi_allsky.ajax_darks_status_view', task_id=0) }}";
@@ -2442,6 +2446,64 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
             {% endif %}
         </div>
     </div>
+
+    {% if dark_analysis.available and dark_profile %}
+    <section id="dark-profile-card" class="tw:card tw:bg-base-200 tw:border tw:border-base-300 tw:rounded-[var(--radius-box)] tw:shadow-sm" aria-labelledby="dark-profile-title">
+        <div class="tw:card-body tw:p-4 tw:sm:p-6 tw:gap-4">
+            <div>
+                <h4 id="dark-profile-title" class="tw:text-xs tw:font-bold tw:tracking-widest tw:uppercase tw:text-base-content/50">Calculated Darks</h4>
+                <p class="tw:text-sm tw:text-base-content/60 tw:mt-2 tw:max-w-3xl">
+                    Measure the sensor once, and indi-allsky calculates a dark for the exposure, gain and temperature of each picture.
+                    Measure again after you change the offset, white balance, binning or highest gain.
+                </p>
+            </div>
+            <div id="dark-profile-latest" class="tw:text-sm">
+                {% if not dark_profile.latest %}
+                <strong>The sensor has not been measured yet.</strong>
+                {% elif not dark_profile.latest.exists %}
+                <strong class="tw:text-warning">The file of the last measurement is missing.</strong> Measure the sensor again.
+                {% else %}
+                <strong>Last measured {{ dark_profile.latest.createDate.strftime('%Y-%m-%d %H:%M') }}</strong>{% if dark_profile.latest.temp is not none %} at {{ "%0.1f"|format(dark_profile.latest.temp) }}°C{% endif %}{% if dark_profile.latest.masked_pixels is not none %} · {{ dark_profile.latest.masked_pixels }} unreliable pixel{% if dark_profile.latest.masked_pixels != 1 %}s{% endif %}{% endif %}
+                {% endif %}
+            </div>
+            {% if dark_profile.latest and dark_profile.latest.exists and not dark_profile.enabled %}
+            <div id="dark-profile-disabled" class="tw:alert tw:alert-info tw:items-start">
+                <i class="tw:icon-[lucide--info] tw:w-5 tw:h-5 tw:mt-0.5 tw:shrink-0"></i>
+                <div class="tw:text-sm">Pictures do not use this measurement yet. In <a class="tw:link" href="{{ url_for('indi_allsky.config_view') }}">Config</a>, under Image, turn on Apply Dark Calibration Frames and Calculate Darks from Sensor Profile.</div>
+            </div>
+            {% endif %}
+            {% if dark_profile.error %}
+            <div id="dark-profile-error" class="tw:alert tw:alert-warning tw:items-start">
+                <i class="tw:icon-[lucide--triangle-alert] tw:w-5 tw:h-5"></i>
+                <div class="tw:text-sm">{{ dark_profile.error }}</div>
+            </div>
+            {% elif dark_automation_can_run %}
+            <div class="tw:alert tw:alert-warning tw:items-start">
+                <i class="tw:icon-[lucide--circle-alert] tw:w-5 tw:h-5 tw:mt-0.5"></i>
+                <div class="tw:w-full">
+                    <div class="tw:font-semibold">Cover the camera before starting</div>
+                    <div class="tw:text-sm">No light may reach the sensor for about {{ dark_profile.estimated_minutes }} minutes. Results are best when the sensor is as warm as on your warmest nights. The current exposure finishes first, and normal capture resumes afterward, even if this run fails.</div>
+                    <label for="dark-profile-covered" class="tw:btn tw:btn-outline tw:justify-start tw:gap-3 tw:mt-3 tw:h-auto tw:py-3 tw:px-4 tw:w-full tw:cursor-pointer">
+                        <input id="dark-profile-covered" type="checkbox" class="dark-cover-checkbox tw:checkbox tw:checkbox-success tw:shrink-0" autocomplete="off">
+                        <span class="tw:text-sm tw:font-semibold">The camera is fully covered</span>
+                    </label>
+                </div>
+            </div>
+            <div class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-3">
+                <span class="tw:text-xs tw:text-base-content/60">This does not change your dark library.</span>
+                <button id="dark-profile-start" type="button" class="tw:btn tw:btn-primary tw:gap-2" disabled>
+                    <i class="tw:icon-[lucide--aperture] tw:w-5 tw:h-5"></i>
+                    Measure the sensor
+                </button>
+            </div>
+            {% else %}
+            <div class="tw:text-xs tw:text-base-content/50">
+                {% if dark_config_requires_reload %}Reload indi-allsky before measuring the sensor.{% else %}An administrator can measure the sensor of a local camera.{% endif %}
+            </div>
+            {% endif %}
+        </div>
+    </section>
+    {% endif %}
     </div>
 
     {% if dark_library_can_manage %}
@@ -3041,7 +3103,7 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
             <progress id="dark-progress-bar" class="tw:progress tw:progress-primary tw:w-full" value="0" max="100"></progress>
             <div id="dark-progress-capture-details" class="tw:flex tw:flex-col tw:gap-4">
             <div class="dark-progress-fact-grid tw:grid tw:grid-cols-2 tw:sm:grid-cols-3 tw:xl:grid-cols-6 tw:gap-2 tw:text-sm">
-                <div class="dark-progress-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Master sets</span><div id="dark-progress-masters" class="tw:font-semibold">0 / 0</div></div>
+                <div class="dark-progress-fact dark-progress-library-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Master sets</span><div id="dark-progress-masters" class="tw:font-semibold">0 / 0</div></div>
                 <div class="dark-progress-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Gain</span><div id="dark-progress-gain" class="tw:font-mono">—</div></div>
                 <div class="dark-progress-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Exposure</span><div id="dark-progress-exposure" class="tw:font-mono">—</div></div>
                 <div class="dark-progress-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Binning</span><div id="dark-progress-binning" class="tw:font-mono">—</div></div>
@@ -3049,9 +3111,9 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
                 <div class="dark-progress-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Temperature</span><div id="dark-progress-temperature" class="tw:font-mono">—</div></div>
             </div>
             <div class="dark-progress-fact-grid tw:grid tw:grid-cols-1 tw:sm:grid-cols-2 tw:xl:grid-cols-4 tw:gap-2 tw:text-sm">
-                <div class="dark-progress-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Completed temperature sets</span><div id="dark-progress-temperature-sets" class="tw:font-mono">—</div></div>
-                <div class="dark-progress-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Next set at</span><div id="dark-progress-next-temperature" class="tw:font-mono">—</div></div>
-                <div class="dark-progress-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Stop at</span><div id="dark-progress-target-temperature" class="tw:font-mono">—</div></div>
+                <div class="dark-progress-fact dark-progress-library-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Completed temperature sets</span><div id="dark-progress-temperature-sets" class="tw:font-mono">—</div></div>
+                <div class="dark-progress-fact dark-progress-library-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Next set at</span><div id="dark-progress-next-temperature" class="tw:font-mono">—</div></div>
+                <div class="dark-progress-fact dark-progress-library-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3"><span class="tw:text-base-content/50">Stop at</span><div id="dark-progress-target-temperature" class="tw:font-mono">—</div></div>
                 <div class="dark-progress-fact tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:p-3">
                     <span class="tw:text-base-content/50">Time</span>
                     <div class="tw:flex tw:flex-wrap tw:gap-x-3 tw:gap-y-1 tw:font-mono">
@@ -3230,7 +3292,7 @@ function scheduleDarkBuilderReturn(status) {
             || !['success', 'cancelled'].includes(status.status)) {
         return;
     }
-    const returnMessage = status.status === 'success'
+    const returnMessage = status.status === 'success' && status.operation !== 'profile'
         ? 'The refreshed library will return in a moment.'
         : 'The builder will return in a moment.';
     $('#dark-progress-message').text((status.message || '') + ' ' + returnMessage);
@@ -4755,6 +4817,36 @@ async function startDarkCalibration() {
     }
 }
 
+function updateDarkProfileStart() {
+    $('#dark-profile-start').prop(
+        'disabled',
+        !$('#dark-profile-covered').is(':checked') || Boolean(activeDarkTaskId)
+    );
+}
+
+async function startDarkProfile() {
+    showDarkActionError('');
+    $('#dark-profile-start').prop('disabled', true).addClass('tw:loading');
+    try {
+        const status = await darkJsonRequest(darkProfileUrl, {
+            method: 'POST',
+            body: JSON.stringify({
+                camera_id: camera_id,
+                camera_covered: $('#dark-profile-covered').is(':checked'),
+            }),
+        });
+        activeDarkTaskId = status.task_id;
+        showDarkProgressPage();
+        renderDarkProgress(status);
+        scheduleDarkPoll(300);
+    } catch (error) {
+        showDarkActionError(error.message);
+        updateDarkProfileStart();
+    } finally {
+        $('#dark-profile-start').removeClass('tw:loading');
+    }
+}
+
 function updateDarkRemovalConfirmation() {
     const matches = $('#dark-removal-confirmation-input').val() === darkRemovalConfirmationText;
     $('#dark-removal-confirm').prop(
@@ -5342,11 +5434,12 @@ function renderDarkCompletedMasterSets(details) {
 function renderDarkProgress(status) {
     showDarkProgressPage();
     const removal = status.operation === 'flush';
+    const profile = status.operation === 'profile';
     const terminal = ['success', 'failed', 'cancelled', 'review_required'].includes(status.status);
-    darkReturnSection = status.status === 'success'
+    darkReturnSection = status.status === 'success' && !profile
         ? 'tab-darks'
         : (removal ? 'tab-maintenance' : 'tab-tool');
-    darkReviewSection = status.status === 'review_required'
+    darkReviewSection = status.status === 'review_required' || profile
         ? (removal ? 'tab-maintenance' : 'tab-tool')
         : 'tab-darks';
     const labels = {
@@ -5361,7 +5454,9 @@ function renderDarkProgress(status) {
     };
     $('#dark-progress-title').text(removal
         ? 'Deleting ' + (status.removal_label || 'dark-library records')
-        : (status.capture_mode === 'temperature_series' ? 'Temperature-series dark capture' : 'Dark capture'));
+        : (profile
+            ? 'Measuring the sensor'
+            : (status.capture_mode === 'temperature_series' ? 'Temperature-series dark capture' : 'Dark capture')));
     $('#dark-progress-status').text(labels[status.status] || status.status || 'Working');
     $('#dark-progress-message').text(status.message || (removal
         ? 'Library deletion is running.'
@@ -5382,7 +5477,8 @@ function renderDarkProgress(status) {
     }
     $('#dark-progress-capture-details').toggleClass('tw:hidden', removal);
     $('#dark-progress-removal-details').toggleClass('tw:hidden', !removal);
-    $('#dark-progress-completed-section').toggleClass('tw:hidden', removal);
+    $('#dark-progress-completed-section').toggleClass('tw:hidden', removal || profile);
+    $('.dark-progress-library-fact').toggleClass('tw:hidden', profile);
     $('#dark-progress-masters').text(
         (status.completed_master_sets || 0) + ' / ' + (status.target_count || 0)
     );
@@ -5455,17 +5551,19 @@ function renderDarkProgress(status) {
     $('#dark-cancel')
         .toggleClass('tw:hidden', terminal || removalStarted)
         .prop('disabled', cancellationPending)
-        .text(cancellationPending ? 'Cancelling…' : (removal ? 'Cancel deletion' : 'Cancel capture'));
+        .text(cancellationPending ? 'Cancelling…' : (removal ? 'Cancel deletion' : (profile ? 'Cancel measurement' : 'Cancel capture')));
     $('#dark-cancel-safety').toggleClass('tw:hidden', terminal);
     $('#dark-cancel-safety').text(removal
         ? (removalStarted
             ? 'Deletion has started and cannot be cancelled.'
             : 'You can cancel while capture pauses. Deletion cannot be stopped after it starts.')
-        : 'Completed sets are kept; the current partial set is discarded.');
+        : (profile
+            ? 'Nothing is saved if you cancel.'
+            : 'Completed sets are kept; the current partial set is discarded.'));
     $('#dark-review-library').toggleClass('tw:hidden', !(terminal && status.capture_restored));
     $('#dark-review-library').text(status.status === 'review_required'
-        ? (status.operation === 'flush' ? 'Preview deletion again' : 'Review revised plan')
-        : 'Review library');
+        ? (removal ? 'Preview deletion again' : (profile ? 'Back to calculated darks' : 'Review revised plan'))
+        : (profile ? 'Back to calculated darks' : 'Review library'));
     if (terminal && status.capture_restored) {
         if (darkPollTimer) clearTimeout(darkPollTimer);
         darkPollTimer = null;
@@ -5729,6 +5827,8 @@ $( document ).ready(function() {
         });
         $('#dark-refresh-plan').on('click', restoreDarkRecommendedCaptureGroups);
         $('#dark-start').on('click', startDarkCalibration);
+        $('#dark-profile-covered').on('change', updateDarkProfileStart);
+        $('#dark-profile-start').on('click', startDarkProfile);
     }
 
     window.addEventListener('beforeunload', function() {
