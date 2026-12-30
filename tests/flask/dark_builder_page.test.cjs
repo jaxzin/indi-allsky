@@ -316,3 +316,35 @@ test('exported table cells contain no line breaks or runs of spaces', () => {
     vm.runInNewContext(`(${source[1]})`).customizeData(data);
     assert.equal(data.body[0].join('|'), '17|Map #17 active');
 });
+
+test('measuring the sensor hides what only a dark library has', () => {
+    const texts = {};
+    const hidden = {};
+    const $ = selector => {
+        const element = new Proxy({}, {
+            get: (target, name) => (...args) => {
+                if (name === 'text') texts[selector] = args[0];
+                if (name === 'toggleClass' && args[0] === 'tw:hidden') hidden[selector] = args[1];
+                return element;
+            },
+        });
+        return element;
+    };
+    const context = load({
+        $, darkPollTimer: null, darkFormatBytes: String, showDarkProgressPage() {},
+        renderDarkCompletedMasterSets() {}, scheduleDarkBuilderReturn() {},
+    }, ['renderDarkProgress']);
+
+    context.renderDarkProgress({operation: 'profile', status: 'running'});
+    assert.equal(texts['#dark-progress-title'], 'Measuring the sensor');
+    assert.equal(texts['#dark-cancel'], 'Cancel measurement');
+    assert.equal(hidden['.dark-progress-library-fact'], true);
+    assert.equal(hidden['#dark-progress-completed-section'], true);
+    assert.equal(hidden['#dark-progress-capture-details'], false);
+
+    context.renderDarkProgress({operation: 'profile', status: 'success', capture_restored: true});
+    assert.equal(context.darkReturnSection, 'tab-tool');
+    context.renderDarkProgress({operation: 'capture', status: 'success', capture_restored: true});
+    assert.equal(context.darkReturnSection, 'tab-darks');
+    assert.equal(hidden['.dark-progress-library-fact'], false);
+});

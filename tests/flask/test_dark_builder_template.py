@@ -198,7 +198,7 @@ def test_progress_page_lists_committed_master_details_and_returns_when_restored(
     assert "const removal = status.operation === 'flush';" in html
     assert ".toggleClass('tw:progress-error', removal)" in html
     assert "$('#dark-progress-bar').removeAttr('value');" in html
-    assert "'Cancel deletion' : 'Cancel capture'" in html
+    assert "removal ? 'Cancel deletion'" in html
     assert 'function scheduleDarkBuilderReturn(status)' in html
     assert "!['success', 'cancelled'].includes(status.status)" in html
     assert "darkReturnSection = status.status === 'success'" in html

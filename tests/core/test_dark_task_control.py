@@ -1,5 +1,6 @@
 """Task control and cleanup of dark-library jobs against a real database."""
 
+import copy
 import os
 import subprocess
 import sys
@@ -13,6 +14,10 @@ import pytest
 
 from indi_allsky import constants
 from indi_allsky import dark_automation
+from indi_allsky.capture_state import CameraCapabilities
+from indi_allsky.capture_state import build_effective_capture_state
+from indi_allsky.config import IndiAllSkyConfig
+from indi_allsky.config import IndiAllSkyConfigBase
 from indi_allsky.flask import db
 from indi_allsky.flask.models import IndiAllSkyDbBadPixelMapTable
 from indi_allsky.flask.models import IndiAllSkyDbCameraTable
@@ -466,3 +471,84 @@ def test_progress_counts_replaced_masters_across_groups():
         {'retired_master_files': 2, 'completed_master_sets': 1}, 1, 3, 2, 2, (), 4,
     )
     assert progress['retired_master_files'] == 6
+
+
+# Measuring the sensor runs in the same process as a dark capture, and stores its own result.
+
+PROFILE_CHILD = """
+import json, sys, time
+manifest = json.load(open(sys.argv[1]))
+assert manifest['operation'] == 'profile' and manifest['binning'] == 2 and manifest['automation']
+progress = {'phase': 'capturing', 'message': 'Measuring the sensor.', 'percent': 25.0, 'remaining_seconds': 90}
+if CODE == 1:
+    progress.update(phase='failed', message='The camera returned no usable image')
+json.dump(progress, open(manifest['progress_file'], 'w'))
+sys.exit(CODE)
+"""
+
+
+@pytest.fixture
+def profile_task(database, new_task, tmp_path, monkeypatch):
+    config = copy.deepcopy(dict(IndiAllSkyConfigBase._base_config))
+    config['IMAGE_FOLDER'] = str(tmp_path)
+    camera = IndiAllSkyDbCameraTable(
+        name='camera', uuid='profile-task', driver='indi_simulator_ccd', minGain=0, maxGain=300,
+        minExposure=0.001, maxExposure=60, minBinning=1, maxBinning=2, width=64, height=48, bits=16,
+    )
+    entry = IndiAllSkyDbConfigTable(data=config, level='1', note='profile task')
+    db.session.add_all([camera, entry])
+    db.session.commit()
+    capabilities = CameraCapabilities.from_camera(camera)
+    signature = build_effective_capture_state(IndiAllSkyConfig().config, capabilities).config_signature
+    tmp_path.joinpath('darks').mkdir()
+
+    def run(code, **data):
+        child = tmp_path.joinpath('child.py')
+        child.write_text(PROFILE_CHILD.replace('CODE', str(code)))
+        monkeypatch.setattr(
+            dark_automation, 'build_dark_command', lambda python, script, manifest: [python, str(child), str(manifest)],
+        )
+        # what a killed run leaves behind
+        tmp_path.joinpath('darks', '.profile-killed').mkdir(exist_ok=True)
+        task = new_task(state=TaskQueueState.QUEUED, **{
+            'operation': 'profile', 'camera_id': camera.id, 'camera_uuid': camera.uuid, 'config_id': entry.id,
+            'config_signature': signature, 'binning': 2, 'target_count': 0, 'estimated_seconds': 2000,
+            'camera_covered_confirmed_utc': _utc(), **data,
+        })
+        result = dark_automation.run_task(database, task.id, tmp_path)
+        dark_automation.mark_pending_capture_restored(database)
+        db.session.expire_all()
+        return result, dark_automation.task_public_status(db.session.get(IndiAllSkyDbTaskQueueTable, task.id))
+    return run
+
+
+@pytest.mark.parametrize('code,result,message,error', (
+    (0, 'success', 'Sensor measured; normal capture has resumed.', None),
+    (130, 'cancelled', 'Sensor measurement cancelled; nothing was saved; normal capture has resumed.', None),
+    (75, 'review_required', 'The camera or its settings changed; nothing was saved; normal capture has resumed.',
+     'start the measurement again'),
+    (1, 'failed', 'Sensor measurement stopped; nothing was saved; normal capture has resumed.',
+     'The camera returned no usable image'),
+))
+def test_sensor_measurement_ends_with_a_clear_result(profile_task, tmp_path, code, result, message, error):
+    ended, status = profile_task(code)
+    assert (ended, status['status'], status['message']) == (result, result, message)
+    assert error in status['error'] if error else status['error'] is None
+    assert status['percent'] == (100 if code == 0 else 25)
+    assert not list(tmp_path.joinpath('darks').iterdir())
+
+
+def test_sensor_measurement_refuses_an_old_confirmation_and_changed_settings(profile_task):
+    ended, status = profile_task(0, camera_covered_confirmed_utc=_utc(45))
+    assert ended == 'failed' and 'confirmation expired' in status['error']
+    ended, status = profile_task(0, config_signature='other')
+    assert ended == 'review_required' and 'settings changed' in status['error']
+
+
+def test_sensor_measurement_shows_the_remaining_time_of_its_images(new_task):
+    task = new_task(
+        state=TaskQueueState.RUNNING, status='running', operation='profile', target_count=0, started_utc=_utc(),
+        progress={'phase': 'capturing', 'percent': 40.04, 'remaining_seconds': 90},
+    )
+    status = dark_automation.task_public_status(task)
+    assert (status['percent'], status['remaining_time']) == (40.0, '0h 01m 30s')

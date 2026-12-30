@@ -21,6 +21,7 @@ from .dark_library import camera_temperature_preferences
 from .dark_library import frame_origin
 from .dark_library import origins_compatible
 from .dark_library import stored_dark_exposure
+from .sensor_profile_capture import PROFILE_TEMP_PREFIX
 from .temperature import NO_CAMERA_TEMPERATURE
 
 
@@ -92,6 +93,14 @@ ELIGIBILITY_REASON_REBUILD_REPLACED = 'rebuild_replaced'
 ELIGIBILITY_REASON_MANUAL_EXCLUSION = 'manual_exclusion'
 ELIGIBILITY_REASON_MANUAL_RESTORE = 'manual_restore'
 
+OPERATION_PROFILE = 'profile'  # measures the sensor, to make synthetic darks
+PROFILE_RESULTS = {
+    'success': 'Sensor measured',
+    'cancelled': 'Sensor measurement cancelled; nothing was saved',
+    'review_required': 'The camera or its settings changed; nothing was saved',
+    'failed': 'Sensor measurement stopped; nothing was saved',
+}
+
 ELIGIBILITY_REASON_LABELS = {
     ELIGIBILITY_REASON_CAPTURE_COMPLETED: 'Activated after capture',
     ELIGIBILITY_REASON_CAPTURE_STAGING: 'Being captured',
@@ -105,6 +114,7 @@ ELIGIBILITY_REASON_LABELS = {
 DARK_CAPTURE_TEMP_PREFIXES = (
     'indi-allsky-dark-automation-',
     'indi-allsky-dark-temperature-',
+    'indi-allsky-dark-profile-',
 )
 # A master keeps this prefix until its library entry is ready to be committed.
 PENDING_MASTER_FILE_PREFIX = '.dark-automation-'
@@ -1662,6 +1672,8 @@ def task_public_status(task, cancel_requested=False):
     progress_units = min(float(total), completed + fractional_cell)
     if data.get('status') == 'success':
         percent = 100.0
+    elif progress.get('percent') is not None:
+        percent = float(progress['percent'])
     elif total <= 0:
         percent = 0.0
     else:
@@ -1686,6 +1698,8 @@ def task_public_status(task, cancel_requested=False):
     )
     if data.get('status') in TERMINAL_STATUSES:
         remaining_seconds = 0
+    elif progress.get('remaining_seconds') is not None:
+        remaining_seconds = int(progress['remaining_seconds'])
     elif planned_remaining_seconds is not None:
         remaining_seconds = planned_remaining_seconds
     elif total > 0 and progress_units > 0 and estimate_elapsed > 0:
@@ -1791,6 +1805,46 @@ def _monitor_capture_child(
     return child.returncode, last_progress
 
 
+def _run_profile(app, task_id, repository_root, child_script, manifest, update_data, stop_requested):
+    """Measure the sensor.  The capture process stores the profile itself, as its last step."""
+    with tempfile.TemporaryDirectory(prefix='indi-allsky-dark-profile-') as temporary_dir:
+        progress_path = Path(temporary_dir).joinpath('progress.json')
+        log_path = Path(temporary_dir).joinpath('capture.log')
+        manifest_path = Path(temporary_dir).joinpath('manifest.json')
+        _write_json_file(manifest_path, {**manifest, 'progress_file': str(progress_path)})
+        # shown until the capture process has something to report
+        _write_json_file(progress_path, {
+            'phase': 'preparing_camera',
+            'message': 'Capture is paused; preparing the camera.',
+        })
+        with log_path.open('w', encoding='utf-8', errors='replace') as log_file:
+            child = subprocess.Popen(
+                build_dark_command(sys.executable, child_script, manifest_path),
+                cwd=str(repository_root),
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        return_code, last_progress = _monitor_capture_child(
+            app, task_id, child, progress_path, update_data, (0, 0, 1, 1), stop_requested,
+        )
+        with app.app_context():
+            update_data(progress=_overall_progress(last_progress, 0, 0, 1, 1))
+        if return_code == 0:
+            return
+        if _task_cancelled(app, task_id) or stop_requested() or return_code == 130:
+            raise DarkAutomationCancelled('The sensor measurement was cancelled')
+        if return_code == 75:
+            raise DarkAutomationReviewRequired(
+                'The camera or its settings changed after this page was loaded. '
+                'Check the settings and start the measurement again.'
+            )
+        diagnostic_log = _read_log_tail(log_path, line_count=40, max_chars=8000)
+        with app.app_context():
+            update_data(changes={'diagnostic_log': diagnostic_log})
+        raise DarkAutomationError(_capture_error_summary(last_progress, diagnostic_log))
+
+
 def run_task(app, task_id, repository_root, stop_requested=None):
     """Execute one validated task inside the capture controller.
 
@@ -1814,6 +1868,7 @@ def run_task(app, task_id, repository_root, stop_requested=None):
     repository_root = Path(repository_root).resolve()
     child_script = repository_root.joinpath('darks_automation.py')
     darks_dir = None  # known once a capture has loaded its configuration
+    profile_task = False
     stop_requested = stop_requested or (lambda: False)
 
     def load_task():
@@ -1844,6 +1899,7 @@ def run_task(app, task_id, repository_root, stop_requested=None):
     try:
         with app.app_context():
             task, task_data = load_task()
+            profile_task = task_data.get('operation') == OPERATION_PROFILE
             if task_cancel_requested(db, IndiAllSkyDbStateTable, task):
                 raise DarkAutomationCancelled(
                     'Library deletion was cancelled before any file was deleted'
@@ -1943,17 +1999,59 @@ def run_task(app, task_id, repository_root, stop_requested=None):
                     'Camera settings changed before capture started. Review the revised plan; no dark frames were taken.'
                 )
 
-            manifest_base = {
+            camera_manifest = {
                 'automation': True,
                 'task_id': int(task_id),
-                'generation_id': str(task_data['generation_id']),
                 'config_signature': str(task_data['config_signature']),
-                'plan_signature': str(task_data['plan_signature']),
                 'capability_signature': capabilities.signature,
                 'source_frame': capabilities.source_frame,
                 'expected_camera_uuid': expected_camera_uuid,
                 'expected_camera_name': str(camera.name or ''),
                 'expected_camera_driver': str(camera.driver or ''),
+            }
+            if profile_task:
+                update_data(
+                    changes={
+                        'status': 'running',
+                        'started_utc': _utc_now_text(),
+                        'error': None,
+                    },
+                    progress={
+                        'phase': 'preparing_camera',
+                        'message': 'Capture is paused; preparing the camera.',
+                    },
+                    state=TaskQueueState.RUNNING,
+                )
+
+        if profile_task:
+            camera_manifest.update({
+                'operation': OPERATION_PROFILE,
+                'binning': int(task_data['binning']),
+            })
+            _run_profile(
+                app, task_id, repository_root, child_script, camera_manifest, update_data, stop_requested,
+            )
+            with app.app_context():
+                update_data(
+                    changes={
+                        'status': 'success',
+                        'completed_utc': _utc_now_text(),
+                        'capture_restored': False,
+                    },
+                    progress={
+                        'phase': 'restoring_capture',
+                        'message': 'Sensor measured; restarting normal capture.',
+                    },
+                    state=TaskQueueState.SUCCESS,
+                    result=PROFILE_RESULTS['success'],
+                )
+            return 'success'
+
+        with app.app_context():
+            manifest_base = {
+                **camera_manifest,
+                'generation_id': str(task_data['generation_id']),
+                'plan_signature': str(task_data['plan_signature']),
                 'strategy': str(task_data['strategy']),
                 'quality': str(task_data['quality']),
                 'method': str(task_data['method']),
@@ -2259,6 +2357,8 @@ def run_task(app, task_id, repository_root, stop_requested=None):
                         'Cancellation confirmed; no library file was deleted; '
                         'restarting normal capture.'
                         if removal else
+                        PROFILE_RESULTS['cancelled'] + '; restarting normal capture.'
+                        if profile_task else
                         'Cancellation confirmed; completed master sets remain active; '
                         'restarting normal capture.'
                     ),
@@ -2266,7 +2366,9 @@ def run_task(app, task_id, repository_root, stop_requested=None):
                 state=TaskQueueState.EXPIRED,
                 result=(
                     'Dark-library deletion cancelled'
-                    if removal else 'Dark library capture cancelled'
+                    if removal else
+                    PROFILE_RESULTS['cancelled']
+                    if profile_task else 'Dark library capture cancelled'
                 ),
             )
         return 'cancelled'
@@ -2286,13 +2388,17 @@ def run_task(app, task_id, repository_root, stop_requested=None):
                         'The selected library records changed; restarting normal capture '
                         'before you preview the deletion again.'
                         if removal_review else
+                        PROFILE_RESULTS['review_required'] + '; restarting normal capture.'
+                        if profile_task else
                         'The camera changed; restarting normal capture before you review the plan.'
                     ),
                 },
                 state=TaskQueueState.EXPIRED,
                 result=(
                     'Dark-library deletion requires review'
-                    if removal_review else 'Dark capture plan requires review'
+                    if removal_review else
+                    PROFILE_RESULTS['review_required']
+                    if profile_task else 'Dark capture plan requires review'
                 ),
             )
         return 'review_required'
@@ -2312,6 +2418,8 @@ def run_task(app, task_id, repository_root, stop_requested=None):
                     'message': (
                         'Library deletion stopped; restarting normal capture.'
                         if removal else
+                        PROFILE_RESULTS['failed'] + '; restarting normal capture.'
+                        if profile_task else
                         'Dark capture stopped; completed master sets remain active; '
                         'restarting normal capture.'
                     ),
@@ -2429,7 +2537,12 @@ def _mark_task_capture_restored(task, camera_ready=True):
         restore_phrase = 'the capture controller and its worker set have been restored'
     else:
         restore_phrase = 'normal capture has resumed'
-    if data.get('status') == 'success':
+    if data.get('operation') == OPERATION_PROFILE:
+        progress['message'] = '{0:s}; {1:s}.'.format(
+            PROFILE_RESULTS.get(data.get('status'), PROFILE_RESULTS['failed']),
+            restore_phrase,
+        )
+    elif data.get('status') == 'success':
         if data.get('operation') == 'flush':
             progress['message'] = 'Selected library records deleted; {0:s}.'.format(
                 restore_phrase,
@@ -2626,6 +2739,8 @@ def _overall_progress(
             + int(child_progress.get('retired_master_files') or 0)
         ),
         'temperature_set_started_utc': child_progress.get('temperature_set_started_utc'),
+        'percent': child_progress.get('percent'),
+        'remaining_seconds': child_progress.get('remaining_seconds'),
     }
 
 
@@ -2801,6 +2916,12 @@ def cleanup_interrupted_capture_artifacts(
     except (OSError, RuntimeError) as error:
         warnings.append('{0:s}: {1:s}'.format(str(darks_path), str(error)))
         return result
+
+    for child in stored_files:
+        # images of a sensor measurement that was killed
+        if child.name.startswith(PROFILE_TEMP_PREFIX) and child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child, ignore_errors=True)
+            result['temporary_directories'] += 1
 
     staged_entries = []
     for model in models:

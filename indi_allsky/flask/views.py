@@ -55,6 +55,9 @@ from ..dark_library import update_camera_temperature_preferences
 from ..dark_library import validate_temperature_range
 from ..capture_state import CameraCapabilities
 from ..capture_state import build_effective_capture_state
+from ..sensor_profile_capture import FIT_SECONDS
+from ..sensor_profile_capture import capture_seconds
+from ..sensor_profile_capture import plan_before_search
 from ..temperature import resolve_temperature
 
 from cryptography.fernet import InvalidToken
@@ -1051,6 +1054,58 @@ def _dark_temperature_series_available(camera_id, config, reading):
     return reading is not None and reading.category != 'unavailable'
 
 
+def _dark_profile_seconds(camera, config, capabilities):
+    """Estimate how long measuring the sensor takes, or raise a ValueError that says why it cannot be measured."""
+    if not capabilities.gain_supported or capabilities.gain_min is None:
+        raise ValueError('Synthetic darks need a camera with adjustable gain.')
+    if capabilities.exposure_min is None or capabilities.exposure_max is None:
+        raise ValueError('The exposure limits of the camera are not known yet. Wait for the next image and try again.')
+    if not _dark_temperature_series_available(camera.id, config, _dark_temperature_reading(camera.id, config)):
+        raise ValueError(
+            'Synthetic darks need a camera temperature reading. Wait for the next image and try again.'
+        )
+    plan = plan_before_search(
+        capabilities.snap_gain(capabilities.gain_min),
+        capabilities.snap_gain(max(
+            config['CCD_CONFIG'][period]['GAIN'] for period in ('NIGHT', 'MOONMODE', 'DAY')
+        )),
+        capabilities.exposure_min,
+        capabilities.exposure_max,
+    )
+    return capture_seconds(plan) + FIT_SECONDS
+
+
+def _dark_profile_context(camera, config):
+    context = {
+        'enabled': bool(config.get('IMAGE_CALIBRATE_DARK', True) and config.get('IMAGE_CALIBRATE_DARK_PROFILE')),
+        'error': None,
+        'estimated_minutes': None,
+        'latest': None,
+    }
+    try:
+        capabilities = CameraCapabilities.from_camera(camera)
+        context['estimated_minutes'] = round(_dark_profile_seconds(camera, config, capabilities) / 60)
+        binning = capabilities.clamp_binning(config['CCD_CONFIG']['NIGHT']['BINNING'])
+    except (KeyError, TypeError, ValueError) as error:
+        context['error'] = str(error)
+        return context
+
+    latest = IndiAllSkyDbSensorProfileTable.query\
+        .filter(IndiAllSkyDbSensorProfileTable.camera_id == camera.id)\
+        .filter(IndiAllSkyDbSensorProfileTable.binmode == binning)\
+        .filter(IndiAllSkyDbSensorProfileTable.active == sa_true())\
+        .order_by(IndiAllSkyDbSensorProfileTable.createDate.desc(), IndiAllSkyDbSensorProfileTable.id.desc())\
+        .first()
+    if latest is not None:
+        context['latest'] = {
+            'createDate': latest.createDate,
+            'temp': latest.temp,
+            'masked_pixels': (latest.data or {}).get('masked_pixels'),
+            'exists': latest.getFilesystemPath().is_file(),
+        }
+    return context
+
+
 def _dark_validate_temperature_series(options, reading, camera_id, config):
     if options['capture_mode'] != dark_automation.CAPTURE_MODE_TEMPERATURE_SERIES:
         return
@@ -1789,6 +1844,7 @@ class DarkFramesView(TemplateView):
         context['bpm_summary'] = _dark_library_table_summary(b_info_list)
         context['dark_analysis'] = dark_analysis
         context['dark_execution_preview'] = dark_execution_preview
+        context['dark_profile'] = _dark_profile_context(self.camera, self.indi_allsky_config)
         dark_config_can_save = _can_save_standard_configuration()
         dark_automation_authorized = bool(
             dark_config_can_save
@@ -1889,6 +1945,37 @@ class AjaxDarkAutomationStartView(BaseView):
     methods = ['POST']
     decorators = [login_required]
 
+    def requested_run(self, request_data):
+        """Check the request and return what the task needs to know about it."""
+        _preferences, _options, _reading, capabilities, capture_state, coverage = (
+            _dark_requested_analysis(self, request_data)
+        )
+        execution = dark_automation.normalize_execution_request(
+            coverage,
+            capabilities,
+            capture_state,
+            request_data,
+        )
+        dark_automation.validate_execution_profiles(self.indi_allsky_config, execution)
+        return {
+            'capability_signature': capabilities.signature,
+            'generation_id': str(uuid.uuid4()),
+            **{key: execution[key] for key in (
+                'quality', 'strategy', 'method', 'frame_count', 'exposure_delay',
+                'config_signature', 'plan_signature', 'groups', 'target_count',
+                'estimated_seconds', 'exposure_max', 'exposure_step', 'capture_order',
+                'temperature_policy', 'temperature_range', 'capture_mode',
+                'temperature_delta', 'temperature_target', 'temperature_set_count',
+            )},
+        }
+
+    def remember_choices(self, requested):
+        update_camera_temperature_preferences(
+            self.camera,
+            requested['temperature_range'],
+            requested['temperature_delta'],
+        )
+
     def dispatch_request(self):
         if not _can_save_standard_configuration():
             return jsonify({'error': 'Administrator access is required to start dark capture.'}), 403
@@ -1906,16 +1993,7 @@ class AjaxDarkAutomationStartView(BaseView):
             return jsonify({'error': 'Dark capture is only available for a local camera.'}), 400
 
         try:
-            _preferences, _options, _reading, capabilities, capture_state, coverage = (
-                _dark_requested_analysis(self, request_data)
-            )
-            execution = dark_automation.normalize_execution_request(
-                coverage,
-                capabilities,
-                capture_state,
-                request_data,
-            )
-            dark_automation.validate_execution_profiles(self.indi_allsky_config, execution)
+            requested = self.requested_run(request_data)
         except (dark_automation.DarkAutomationError, KeyError, TypeError, ValueError) as error:
             return jsonify({'error': str(error)}), 400
 
@@ -1944,30 +2022,10 @@ class AjaxDarkAutomationStartView(BaseView):
             'camera_id': self.camera.id,
             'camera_uuid': str(getattr(self.camera, 'uuid', '') or ''),
             'config_id': int(self.indi_allsky_config_id),
-            'capability_signature': capabilities.signature,
-            'generation_id': str(uuid.uuid4()),
             'status': 'queued',
             'cancel_requested': False,
             'created_utc': now_text,
-            'quality': execution['quality'],
-            'strategy': execution['strategy'],
-            'method': execution['method'],
-            'frame_count': execution['frame_count'],
-            'exposure_delay': execution['exposure_delay'],
-            'config_signature': execution['config_signature'],
-            'plan_signature': execution['plan_signature'],
-            'groups': execution['groups'],
-            'target_count': execution['target_count'],
-            'estimated_seconds': execution['estimated_seconds'],
-            'exposure_max': execution['exposure_max'],
-            'exposure_step': execution['exposure_step'],
-            'capture_order': execution['capture_order'],
-            'temperature_policy': execution['temperature_policy'],
-            'temperature_range': execution['temperature_range'],
-            'capture_mode': execution['capture_mode'],
-            'temperature_delta': execution['temperature_delta'],
-            'temperature_target': execution['temperature_target'],
-            'temperature_set_count': execution['temperature_set_count'],
+            **requested,
             'camera_covered_confirmed_utc': now_text,
             'capture_restored': False,
             'error': None,
@@ -1975,7 +2033,7 @@ class AjaxDarkAutomationStartView(BaseView):
                 'phase': 'queued',
                 'message': service_start_warning or 'Waiting for the capture controller.',
                 'completed_master_sets': 0,
-                'total_master_sets': execution['target_count'],
+                'total_master_sets': requested['target_count'],
                 'heartbeat_utc': now_text,
             },
         }
@@ -1985,11 +2043,7 @@ class AjaxDarkAutomationStartView(BaseView):
             priority=10,
             data=task_data,
         )
-        update_camera_temperature_preferences(
-            self.camera,
-            execution['temperature_range'],
-            execution['temperature_delta'],
-        )
+        self.remember_choices(requested)
         db.session.add(task)
         try:
             db.session.commit()
@@ -2009,6 +2063,25 @@ class AjaxDarkAutomationStartView(BaseView):
 
         response = _dark_task_status(task)
         return jsonify(response)
+
+
+class AjaxDarkProfileStartView(AjaxDarkAutomationStartView):
+    """Measure the sensor, to make synthetic darks."""
+
+    def requested_run(self, request_data):
+        capabilities = CameraCapabilities.from_camera(self.camera)
+        capture_state = build_effective_capture_state(self.indi_allsky_config, capabilities)
+        return {
+            'operation': dark_automation.OPERATION_PROFILE,
+            'capability_signature': capabilities.signature,
+            'config_signature': capture_state.config_signature,
+            'binning': capabilities.clamp_binning(self.indi_allsky_config['CCD_CONFIG']['NIGHT']['BINNING']),
+            'target_count': 0,
+            'estimated_seconds': _dark_profile_seconds(self.camera, self.indi_allsky_config, capabilities),
+        }
+
+    def remember_choices(self, requested):
+        pass
 
 
 def _dark_resolve_request_batches(request_data, selector):
@@ -16151,6 +16224,7 @@ bp_allsky.add_url_rule('/adu', view_func=RollingAduView.as_view('rolling_adu_vie
 bp_allsky.add_url_rule('/darks', view_func=DarkFramesView.as_view('darks_view', template_name='darks.html'))
 bp_allsky.add_url_rule('/ajax/darks/plan', view_func=AjaxDarkAutomationPlanView.as_view('ajax_darks_plan_view'))
 bp_allsky.add_url_rule('/ajax/darks/start', view_func=AjaxDarkAutomationStartView.as_view('ajax_darks_start_view'))
+bp_allsky.add_url_rule('/ajax/darks/profile', view_func=AjaxDarkProfileStartView.as_view('ajax_darks_profile_view'))
 bp_allsky.add_url_rule('/ajax/darks/flush', view_func=AjaxDarkLibraryFlushView.as_view('ajax_darks_flush_view'))
 bp_allsky.add_url_rule('/ajax/darks/eligibility', view_func=AjaxDarkLibraryEligibilityView.as_view('ajax_darks_eligibility_view'))
 bp_allsky.add_url_rule('/ajax/darks/status/<int:task_id>', view_func=AjaxDarkAutomationStatusView.as_view('ajax_darks_status_view'))
