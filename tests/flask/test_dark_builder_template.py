@@ -133,6 +133,7 @@ def _render_builder(
         'temperature_reading': None,
     }
     return environment.get_template('darks.html').render({
+        'temperature_unit': '°C',
         'dark_profile': {'enabled': False, 'error': None, 'estimated_minutes': None, 'latest': None},
         'website_title': 'indi-allsky',
         'page_title': 'Dark Frames',

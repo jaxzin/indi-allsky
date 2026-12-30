@@ -3,6 +3,12 @@
 // Map of the dark library: exposure across, gain up, and a slider for the sensor temperature.
 
 const DARK_MAP_GREY = 'rgb(189,185,185)';
+// All temperatures are in °C, as they are stored. Only the texts use the unit from the configuration.
+const DARK_MAP_UNITS = {
+    c: {scale: 1, zero: 0, name: '\u00a0°C', mark: '°'},
+    f: {scale: 1.8, zero: 32, name: '\u00a0°F', mark: '°'},
+    k: {scale: 1, zero: 273.15, name: '\u00a0K', mark: ''},
+};
 const DARK_MAP_LABELS = 32;    // pixels beside the map
 const DARK_MAP_BLUE = 'rgb(48,140,255)';
 const DARK_MAP_FINE = {exposure: [2, 5, 10, 20, 30, 60, 120], gain: [0.5, 1, 2, 5, 10, 20, 50, 100, 200], cells: 31, pixels: 7};
@@ -74,8 +80,13 @@ function darkMapSigned(value) {
     return rounded > 0 ? '+' + rounded : rounded < 0 ? '\u2212' + -rounded : '0';
 }
 
-function darkMapDegrees(value) {
-    return value.toFixed(1).replace('-', '\u2212') + '\u00a0°C';
+function darkMapDegrees(value, unit) {
+    return (value * unit.scale + unit.zero).toFixed(1).replace('-', '\u2212') + unit.name;
+}
+
+// A difference between two temperatures, without its sign.
+function darkMapSpan(value, unit) {
+    return Number((Math.abs(value) * unit.scale).toFixed(1)) + unit.name;
 }
 
 function darkMapFactor(value) {
@@ -119,6 +130,7 @@ class DarkMap {
         this.root = root;
         this.data = data;
         this.profile = data.synthetic.profile;
+        this.unit = DARK_MAP_UNITS[data.unit] || DARK_MAP_UNITS.c;
         this.settings = this.remembered();
         this.fine = this.settings.finer_grid === true;
         this.synthetic = Boolean(this.profile && data.synthetic.enabled);
@@ -341,7 +353,7 @@ class DarkMap {
             const choice = darkMapChoice(cell, temperature, profile);
             const opacity = solid(cell.pictures, this.grid.most);
             const color = choice.closest ? darkMapColor(Math.abs(choice.difference)) : DARK_MAP_GREY;
-            const text = this.fine || !choice.closest ? '' : darkMapSigned(choice.difference);
+            const text = this.fine || !choice.closest ? '' : this.signed(choice.difference, this.wide - this.gap);
             // Most cells look the same after a step of the slider. Leaving them alone keeps it smooth.
             const look = [opacity, color, text, Boolean(choice.recipe)].join();
             if (face.look === look) return;
@@ -360,9 +372,8 @@ class DarkMap {
         const temperature = this.temperature;
         const near = this.data.darks.filter(dark => Math.abs(dark[2] - temperature) <= 5).length;
         this.part('title').textContent = near + ' of ' + darkMapCount(this.data.darks.length, 'dark')
-            + ' within 5° of ' + darkMapDegrees(temperature);
-        this.part('fahrenheit').textContent = (temperature * 1.8 + 32).toFixed(1).replace('-', '\u2212') + '\u00a0°F';
-        this.part('temperature').setAttribute('aria-valuetext', darkMapDegrees(temperature));
+            + ' within ' + 5 * this.unit.scale + (this.unit.mark || this.unit.name) + ' of ' + darkMapDegrees(temperature, this.unit);
+        this.part('temperature').setAttribute('aria-valuetext', darkMapDegrees(temperature, this.unit));
 
         const reach = this.synthetic ? 1 : 5;
         const outside = this.synthetic ? DARK_MAP_BLUE : 'transparent';
@@ -391,7 +402,7 @@ class DarkMap {
         this.part('ghost').hidden = this.part('now').hidden = !latest;
         if (latest) {
             this.part('ghost').style.left = this.part('now').style.left = this.position(latest.temperature);
-            this.part('now').textContent = (latest.recent ? 'Now ' : 'Last ') + darkMapDegrees(latest.temperature);
+            this.part('now').textContent = (latest.recent ? 'Now ' : 'Last ') + darkMapDegrees(latest.temperature, this.unit);
         }
         this.part('synthetic-note').hidden = !this.synthetic;
     }
@@ -428,11 +439,17 @@ class DarkMap {
             this.make(text, 'p', 'dark-map-strong', darkMapCount(choice.darks.length, 'real dark') + ' in this cell');
             choice.darks.forEach(dark => {
                 const entry = this.make(text, 'div', 'dark-map-dark');
-                const badge = this.make(entry, 'span', '', darkMapSigned(dark[2] - this.temperature));
+                const badge = this.make(entry, 'span', '', this.signed(dark[2] - this.temperature));
                 badge.style.backgroundColor = darkMapColor(Math.abs(dark[2] - this.temperature));
-                this.make(entry, 'span', '', this.setting(dark[0], dark[1]) + ', ' + darkMapDegrees(dark[2]));
+                this.make(entry, 'span', '', this.setting(dark[0], dark[1]) + ', ' + darkMapDegrees(dark[2], this.unit));
             });
         }
+    }
+
+    // A degree sign follows if it fits: the signs need 12 pixels and each digit less than 8.
+    signed(difference, room = Infinity) {
+        const number = darkMapSigned(difference * this.unit.scale);
+        return number + (room >= 12 + 8 * number.replace(/\D/g, '').length ? this.unit.mark : '');
     }
 
     setting(exposure, gain) {
@@ -442,13 +459,13 @@ class DarkMap {
 
     apart(difference) {
         return Math.abs(difference) < 0.05 ? 'at the same temperature'
-            : Math.abs(difference).toFixed(1) + '\u00a0°C ' + (difference > 0 ? 'warmer' : 'colder');
+            : darkMapSpan(difference, this.unit) + ' ' + (difference > 0 ? 'warmer' : 'colder');
     }
 
     explain(text, choice, profile) {
         if (choice.real) {
             this.make(text, 'p', '', 'Pictures with exactly these settings use the real dark taken at '
-                + darkMapDegrees(choice.closest[2]) + '. No synthetic dark is needed.');
+                + darkMapDegrees(choice.closest[2], this.unit) + '. No synthetic dark is needed.');
             return;
         }
         if (!choice.recipe) {
@@ -456,11 +473,11 @@ class DarkMap {
             return;
         }
         this.make(text, 'p', '', (this.data.synthetic.enabled ? 'Uses' : 'Would use') + ' a synthetic dark for '
-            + darkMapDegrees(this.temperature) + '. ' + (choice.closest
-            ? 'The real dark is ' + this.apart(choice.difference) + ', and the limit is 1 °C.' : 'There is no real dark here.'));
+            + darkMapDegrees(this.temperature, this.unit) + '. ' + (choice.closest
+            ? 'The real dark is ' + this.apart(choice.difference) + ', and the limit is ' + darkMapSpan(1, this.unit) + '.' : 'There is no real dark here.'));
         const cautions = [];
         if (Math.abs(this.temperature - profile.temperature) > 3) {
-            cautions.push('The sensor was measured at ' + darkMapDegrees(profile.temperature)
+            cautions.push('The sensor was measured at ' + darkMapDegrees(profile.temperature, this.unit)
                 + '. Synthetic darks are less exact further from that temperature.');
         }
         if (choice.exposure > profile.max_exposure) {
@@ -469,10 +486,10 @@ class DarkMap {
         cautions.forEach(caution => this.make(text, 'p', 'tw:text-warning', caution));
         [
             ['Measured per second (gain ' + darkMapSetting(profile, profile.gain_high) + ', '
-                + darkMapDegrees(profile.temperature) + ')', '1'],
+                + darkMapDegrees(profile.temperature, this.unit) + ')', '1'],
             ['Exposure ' + Number(choice.exposure.toFixed(1)) + ' s', darkMapFactor(choice.exposure)],
             ['Gain ' + Number(choice.gain.toFixed(1)), darkMapFactor(choice.recipe.gain)],
-            ['Temperature ' + darkMapDegrees(this.temperature), darkMapFactor(choice.recipe.heat)],
+            ['Temperature ' + darkMapDegrees(this.temperature, this.unit), darkMapFactor(choice.recipe.heat)],
             ['Dark signal in this synthetic dark', '=\u00a0' + darkMapFactor(choice.recipe.total).slice(2)],
         ].forEach(([label, value]) => {
             const step = this.make(text, 'div', 'dark-map-step');

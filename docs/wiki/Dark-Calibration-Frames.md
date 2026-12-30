@@ -136,7 +136,7 @@ Set **Run pattern → Repeat as temperature falls** to repeat the night plan aft
 
 The map on the **Dark Library** tab shows the darks of the selected camera for its night binning: exposure across, gain up, and a slider for the sensor temperature.
 
-- **Color:** green cells have a dark at the selected temperature. Amber is 5 °C away, and red is 15 °C or more. Grey cells have no dark.
+- **Color:** green cells have a dark at the selected temperature. Amber is 5 °C away, and red is 15 °C or more. Grey cells have no dark. The number is the difference from the selected temperature. The map and the lists of the library use **Temperature Display** from Config → Camera.
 - **Show finer grid** splits the map into smaller cells without numbers. Your browser remembers this choice.
 - **Filter by frequency** makes a cell or a temperature more solid the more often pictures of the last 30 days used it.
 - **Show synthetic darks** marks with a blue bar where a [synthetic dark](#synthetic-darks-from-a-sensor-profile) is used, because no real dark is within 1 °C. When the setting is off, the switch is called **Preview synthetic darks**. It changes only the map, and needs a measured sensor.

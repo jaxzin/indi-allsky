@@ -338,6 +338,22 @@ def test_map_shows_usable_darks_recent_pictures_and_the_configured_limits(dark_p
     assert dark_page.client.get(URL + 'map').status_code == 400
 
 
+def test_page_and_map_use_the_configured_temperature_unit(dark_page):
+    _add_master_set(dark_page.camera_id, 100)
+    dark_page.add_image(timedelta(minutes=2), 20.0)
+    for unit, texts in (
+            ('c', ('20.0°C', 'Amber is 5°C away, red is 15°C or more')),
+            ('f', ('68.0°F', 'Amber is 9°F away, red is 27°F or more')),
+            ('k', ('293.1K', 'Amber is 5K away, red is 15K or more')),
+    ):
+        dark_page.configure(TEMP_DISPLAY=unit)
+        answer = dark_page.client.get(f'{URL}map?camera_id={dark_page.camera_id}').get_json()
+        # the page converts, so the map always gets the stored temperatures
+        assert (answer['unit'], answer['darks'][0][2]) == (unit, 20.0)
+        page = dark_page.client.get('/indi-allsky/darks').get_data(as_text=True)
+        assert not [text for text in texts if text not in page]
+
+
 def test_map_explains_synthetic_darks_from_the_sensor_profile(dark_page):
     page = dark_page.client.get('/indi-allsky/darks').get_data(as_text=True)
     assert 'Preview synthetic darks' in page and 'measurement of the sensor</a> first' in page
