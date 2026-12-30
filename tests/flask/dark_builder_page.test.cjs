@@ -6,9 +6,16 @@ const vm = require('node:vm');
 
 const template = fs.readFileSync(path.join(__dirname, '../../indi_allsky/flask/templates/darks.html'), 'utf8');
 
+const CELSIUS = {scale: 1, zero: 0, name: '°C'};
+const FAHRENHEIT = {scale: 1.8, zero: 32, name: '°F'};
+const KELVIN = {scale: 1, zero: 273.15, name: 'K'};
+const TEMPERATURE_FUNCTIONS = ['darkOptionalNumber', 'darkDegreesNumber', 'darkDegrees', 'darkSpanNumber', 'darkSpan',
+    'darkSpanFromField', 'darkDegreesFromField', 'darkServerText'];
+
 function load(context, names) {
+    context.darkTemperatureUnit ??= CELSIUS;
     vm.createContext(context);
-    for (const name of names) {
+    for (const name of [...TEMPERATURE_FUNCTIONS, ...names]) {
         const source = template.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`));
         assert.ok(source, `Missing builder function ${name}`);
         vm.runInContext(source[0], context);
@@ -17,13 +24,13 @@ function load(context, names) {
 }
 
 // A page with one capture group. Values are read and written by selector.
-function page({groups, exposures, exposureMax = '15', capabilities = {}, bitmax = '0', binning = '1'}) {
+function page({groups, exposures, exposureMax = '15', capabilities = {}, bitmax = '0', binning = '1', unit = CELSIUS, fields = {}}) {
     const values = {
         '#dark-frame-count': '3', '#dark-exposure-delay': '0', '#dark-exposure-delay-mode': 'fixed',
         '#dark-exposure-max': exposureMax, '#dark-exposure-step': '5', '#dark-temperature-range': '5',
         '#dark-capture-mode': 'single', '#dark-temperature-delta': '5', '#dark-temperature-target': '',
         '#dark-strategy': 'custom', '.dark-group-gains': '100', '.dark-group-exposures': exposures,
-        '.dark-group-binning': binning, '.dark-group-bitmax': bitmax,
+        '.dark-group-binning': binning, '.dark-group-bitmax': bitmax, ...fields,
     };
     const output = {};
     function $(selector) {
@@ -40,10 +47,10 @@ function page({groups, exposures, exposureMax = '15', capabilities = {}, bitmax 
         return field;
     }
     const context = load({
-        $, currentDarkPlan: {groups, analysis: {capabilities}},
+        $, darkTemperatureUnit: unit, currentDarkPlan: {groups, analysis: {capabilities}},
         darkFormatDuration: String, darkFormatBytes: String,
         updateDarkPreparedPlanCustomizationNote() {}, updateDarkStartButton() {},
-    }, ['parseDarkNumberList', 'parseDarkNumberListStrict', 'darkNumbersEqual', 'darkOptionalNumber',
+    }, ['parseDarkNumberList', 'parseDarkNumberListStrict', 'darkNumbersEqual',
         'darkExposureDelayValue', 'darkPlanValidationFailure', 'darkGroupDimensions', 'updateDarkPlanSummary']);
     context.updateDarkPlanValidation = () => true;
     return {context, output};
@@ -347,4 +354,47 @@ test('measuring the sensor hides what only a dark library has', () => {
     context.renderDarkProgress({operation: 'capture', status: 'success', capture_restored: true});
     assert.equal(context.darkReturnSection, 'tab-darks');
     assert.equal(hidden['.dark-progress-library-fact'], false);
+});
+
+function units(unit, fields = {}) {
+    return load({$: selector => ({val: () => fields[selector]}), darkTemperatureUnit: unit}, []);
+}
+
+test('temperatures and differences use the configured unit', () => {
+    assert.deepEqual([units(CELSIUS).darkDegrees(25), units(CELSIUS).darkSpan(5)], ['25.0°C', '5°C']);
+    assert.deepEqual([units(FAHRENHEIT).darkDegrees(25), units(FAHRENHEIT).darkSpan(5)], ['77.0°F', '9°F']);
+    assert.deepEqual([units(KELVIN).darkDegrees(25.05), units(KELVIN).darkSpan(5)], ['298.2K', '5K']);
+});
+
+test('a value shown in a field goes back to the server unchanged', () => {
+    for (const unit of [CELSIUS, FAHRENHEIT, KELVIN]) {
+        const fields = {};
+        const page = units(unit, fields);
+        for (let tenth = -1000; tenth <= 1000; tenth++) {
+            const celsius = tenth / 10;
+            fields.target = String(Number(page.darkDegreesNumber(celsius).toFixed(2)));
+            fields.range = String(page.darkSpanNumber(celsius));
+            assert.equal(page.darkDegreesFromField('target') + 0, celsius);
+            assert.equal(page.darkSpanFromField('range') + 0, celsius);
+        }
+    }
+    assert.equal(units(FAHRENHEIT, {target: ''}).darkDegreesFromField('target'), null);
+});
+
+test('the limits of the temperature fields follow the unit', () => {
+    const range = value => failure({exposures: '15, 10, 5, 1', unit: FAHRENHEIT, fields: {'#dark-temperature-range': value}});
+    assert.equal(range('90'), null);
+    assert.equal(range('91'), 'Choose an allowed difference from 0.18 to 90°F.');
+    assert.equal(range('0.1'), 'Choose an allowed difference from 0.18 to 90°F.');
+});
+
+test('messages from the capture service are converted', () => {
+    const text = units(FAHRENHEIT).darkServerText;
+    assert.equal(text('Waiting for 20.0°C; camera is 25.0°C.'), 'Waiting for 68.0°F; camera is 77.0°F.');
+    assert.equal(text('Target sensor temperature must be between -100 and 100°C.'),
+        'Target sensor temperature must be between -148.0 and 212.0°F.');
+    assert.equal(text('Choose a temperature step between 0.1 and 50°C.'),
+        'Choose a temperature step between 0.18 and 90°F.');
+    assert.equal(text('Set 3 complete.'), 'Set 3 complete.');
+    assert.equal(units(CELSIUS).darkServerText('Cooling to 0°C.'), 'Cooling to 0°C.');
 });

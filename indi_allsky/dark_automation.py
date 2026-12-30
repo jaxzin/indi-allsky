@@ -870,6 +870,7 @@ def build_library_catalog(
                 context_layers.append({
                     **_library_scope_context(layer),
                     'temperature_label': _library_temperature_label(layer['temperatures']),
+                    'temperature_bounds': _library_temperature_bounds(layer['temperatures']),
                     'master_set_count': len(master_sets),
                     'active_master_set_count': sum(
                         1 for item in master_sets if item['status'] == 'active'
@@ -1306,6 +1307,13 @@ def _library_layer_keys(typed_frames, temperature_range):
                 for frame_type, frame in batch['entries']:
                     layer_keys[(frame_type, int(frame.id))] = cluster_key
     return layer_keys
+
+
+def _library_temperature_bounds(temperatures):
+    """The lowest and highest temperature in degrees Celsius, None without a recorded one."""
+    if not temperatures or abs(max(temperatures) - NO_CAMERA_TEMPERATURE) <= 0.05:
+        return None
+    return min(temperatures), max(temperatures)
 
 
 def _library_temperature_label(temperatures):

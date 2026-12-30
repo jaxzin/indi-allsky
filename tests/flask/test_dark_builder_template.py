@@ -35,6 +35,7 @@ def _render_builder(
     bpm_summary=None,
     preview_strategy=None,
     automation_task_id=None,
+    temperature_unit='°C',
 ):
     if temperature_ready_count is None:
         temperature_ready_count = ready_count
@@ -133,7 +134,7 @@ def _render_builder(
         'temperature_reading': None,
     }
     return environment.get_template('darks.html').render({
-        'temperature_unit': '°C',
+        'temperature_unit': temperature_unit,
         'dark_profile': {'enabled': False, 'error': None, 'estimated_minutes': None, 'latest': None},
         'website_title': 'indi-allsky',
         'page_title': 'Dark Frames',
@@ -1107,7 +1108,7 @@ def test_recalculated_plan_updates_every_recommendation_surface():
     assert "$('#dark-coverage-' + kind).text(Number(counts[kind]) || 0);" in html
     assert "const overviewBody = $('#dark-recommendation-overview-body');" in html
     assert "$('#dark-temperature-source, #dark-input-temperature-source').text(" in html
-    assert "$('#dark-input-temperature-range').text(temperatureRangeLabel);" in html
+    assert "$('#dark-input-temperature-range').text(darkSpanNumber(temperatureRange));" in html
     assert "$('#dark-recommendation-exposure-step, #dark-input-exposure-step')" in html
     assert 'renderDarkRecommendation(plan);' in html
 
@@ -1326,7 +1327,7 @@ def test_primary_temperature_matching_and_advanced_series_are_separated():
     assert 'id="dark-temperature-policy"' not in workflow
     assert 'id="dark-temperature-delta"' not in workflow
     assert 'id="dark-temperature-target"' not in workflow
-    assert '5°C is the default' in html
+    assert "darkSpan(5) + ' is the default.'" in html
     assert 'It does not control cooling.' in html
     assert 'id="dark-capture-mode"' in advanced
     assert 'Capture plan once · standard' in advanced
@@ -1424,3 +1425,28 @@ def test_stale_service_configuration_explains_why_capture_is_unavailable():
     assert 'id="dark-capture-controls" class="dark-builder-step dark-builder-panel tw:hidden"' in html
     assert 'id="dark-start"' in html
     assert 'if (darkAutomationCanReview) {' in html
+
+
+@pytest.mark.parametrize('unit, limits, value, target_limits, coverage', [
+    ('°C', ('0.1', '50', '0.1'), '5', ('-100', '100'), 'masters from 15.0°C to 25.0°C match'),
+    ('°F', ('0.18', '90', 'any'), '9', ('-148', '212'), 'masters from 59.0°F to 77.0°F match'),
+    ('K', ('0.1', '50', 'any'), '5', ('173.15', '373.15'), 'masters from 288.1K to 298.1K match'),
+])
+def test_builder_uses_the_configured_temperature_unit(unit, limits, value, target_limits, coverage):
+    html = _render_builder(
+        'partial', stored_dark_count=1, stored_bpm_count=1, ready_count=1, suggested_count=4,
+        temperature_unit=unit,
+    )
+
+    def field(name):
+        tag = html.split('id="{0:s}"'.format(name), 1)[1].split('>', 1)[0]
+        return dict(re.findall(r'(\w+)="([^"]*)"', tag))
+
+    for name in ('dark-temperature-range', 'dark-temperature-delta'):
+        assert (field(name)['min'], field(name)['max'], field(name)['step']) == limits
+        assert field(name)['value'] == value
+    target = field('dark-temperature-target')
+    assert (target['min'], target['max'], target['value']) == (*target_limits, '')
+    assert coverage in html
+    # Only the script's own comments and its conversion mention Celsius in another unit
+    assert unit == '°C' or '°C' not in html.split('<script', 1)[0]
