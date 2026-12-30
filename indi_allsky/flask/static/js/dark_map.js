@@ -35,6 +35,11 @@ function darkMapCellSize(size, count, ratio) {
     return Math.max(1, Math.floor(size / count / pixel + 1e-6)) * pixel;
 }
 
+// The gap between cells and the thinner line below a blue bar, both in whole pixels of the screen.
+function darkMapGaps(fine, ratio) {
+    return {gap: Math.round((fine ? 2 : 3) * ratio) / ratio, line: Math.max(1, Math.floor(ratio)) / ratio};
+}
+
 // Values between two steps belong to the next step up.
 function darkMapIndex(axis, value) {
     const index = axis.findIndex(edge => value <= edge + 1e-6);
@@ -272,7 +277,9 @@ class DarkMap {
             this.open = false;
         }
         const pixel = Number.isInteger(this.ratio) ? 1 : 1 / this.ratio;
-        const gap = this.gap = this.fine ? pixel : 2 * pixel;
+        // The line below a bar is thinner than the gap between cells, so that the bar belongs to its own cell.
+        const {gap, line} = darkMapGaps(this.fine, this.ratio);
+        this.gap = gap;
         this.wide = darkMapCellSize(this.width, grid.exposures.length, this.ratio);
         this.tall = darkMapCellSize(this.height, grid.gains.length, this.ratio);
         const map = this.part('grid');
@@ -282,6 +289,7 @@ class DarkMap {
         // The labels take what is left over, so that the map ends at the right edge.
         this.root.style.setProperty('--dark-map-left', (area.clientWidth - this.wide * grid.exposures.length) + 'px');
         this.root.style.setProperty('--dark-map-gap', gap + 'px');
+        this.root.style.setProperty('--dark-map-line', line + 'px');
         this.root.style.setProperty(
             '--dark-map-bar', Math.max(2 * pixel, Math.round((this.tall - gap) * 0.2 / pixel) * pixel) + 'px');
         this.root.classList.toggle('dark-map--fine', this.fine);

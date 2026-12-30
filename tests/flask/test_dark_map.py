@@ -84,6 +84,14 @@ def test_all_cells_have_the_same_size_in_whole_screen_pixels(size, count, ratio)
     assert cell * count <= size + 1e-6 and size - cell * count < count * max(1, 1 / ratio)
 
 
+@pytest.mark.parametrize('fine', (False, True))
+@pytest.mark.parametrize('ratio', (1, 1.25, 1.5, 2, 2.625, 3))
+def test_line_below_a_bar_is_thinner_than_the_gap_between_cells(fine, ratio):
+    pixels = {name: size * ratio for name, size in run('darkMapGaps(fine, ratio)', fine=fine, ratio=ratio).items()}
+    assert pixels == pytest.approx({name: round(size) for name, size in pixels.items()})
+    assert pixels['gap'] >= 2 * pixels['line'] >= 2
+
+
 # As much of a page as the map needs. Style and text are kept, nothing is laid out.
 PAGE = """
 class Element {

@@ -138,13 +138,13 @@
 }
 .dark-map-cell { position: absolute; padding: 0 var(--dark-map-gap) var(--dark-map-gap) 0; }
 .dark-map-face { position: relative; display: block; height: 100%; transition: opacity 0.4s ease; }
-.dark-map-bar { position: absolute; inset: 0 0 auto; display: none; height: var(--dark-map-bar); border-radius: 3px; background: rgb(48, 140, 255); }
+.dark-map-bar { position: absolute; inset: 0 0 auto; display: none; height: var(--dark-map-bar); border-radius: 4px 4px 0 0; background: rgb(48, 140, 255); }
 .dark-map-body { position: absolute; inset: 0; border-radius: 4px; }
 .dark-map-face--bar .dark-map-bar { display: block; }
-.dark-map-face--bar .dark-map-body { top: calc(var(--dark-map-bar) + var(--dark-map-gap)); }
+.dark-map-face--bar .dark-map-body { top: calc(var(--dark-map-bar) + var(--dark-map-line)); border-top-left-radius: 0; border-top-right-radius: 0; }
 .dark-map-number {
     position: absolute;
-    inset: calc((var(--dark-map-bar) + var(--dark-map-gap)) / 2) 0 0;
+    inset: calc((var(--dark-map-bar) + var(--dark-map-line)) / 2) 0 0;
     display: flex;
     align-items: center;
     justify-content: center;
