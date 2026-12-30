@@ -132,6 +132,20 @@ Set **Run pattern → Repeat as temperature falls** to repeat the night plan aft
 - Set **Stop at sensor temperature** to finish after a set at or below that reading, or leave it blank and cancel manually.
 - The temperature-drop setting does not control cooling.
 
+### See what the library covers
+
+The map on the **Dark Library** tab shows the darks of the selected camera for its night binning: exposure across, gain up, and a slider for the sensor temperature.
+
+The page opens on the cell that the camera uses now. Select **More details** to see it in the whole map.
+
+- **Color:** green cells have a dark at the selected temperature. Amber is 5 °C away, and red is 15 °C or more. Grey cells have no dark.
+- **Show finer grid** splits the map into smaller cells without numbers. Your browser remembers this choice.
+- **Filter by frequency** makes a cell or a temperature more solid the more often pictures of the last 30 days used it.
+- **Show synthetic darks** marks with a blue bar where a [synthetic dark](#synthetic-darks-from-a-sensor-profile) is used, because no real dark is within 1 °C. When the setting is off, the switch is called **Preview synthetic darks**. It changes only the map, and needs a measured sensor.
+- **Select a cell** to see its darks, or how its synthetic dark is made.
+
+The map ends at the highest exposure and gain in your configuration, or further if you have darks or pictures beyond them.
+
 ### Browse and maintain the library
 
 Use **Dark Library** and **Bad Pixel Maps** to inspect stored files. In **Library Maintenance**, browse:

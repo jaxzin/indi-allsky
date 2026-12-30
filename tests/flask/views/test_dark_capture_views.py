@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy
 import pytest
 from passlib.hash import argon2
 
@@ -24,6 +25,7 @@ from indi_allsky.flask.models import (
     IndiAllSkyDbUserTable,
     TaskQueueState,
 )
+from indi_allsky.sensor_profile import SensorInfo, SensorProfile
 
 
 URL = '/indi-allsky/ajax/darks/'
@@ -303,6 +305,74 @@ def test_sensor_measurement_needs_a_covered_camera_with_a_temperature(dark_page)
 
     # only one run at a time, whatever its kind
     assert dark_page.post('profile', **start)[0] == 409
+
+
+def test_map_shows_usable_darks_recent_pictures_and_the_configured_limits(dark_page):
+    def get():
+        response = dark_page.client.get(f'{URL}map?camera_id={dark_page.camera_id}')
+        assert response.status_code == 200
+        return response.get_json()
+
+    dark_page.configure(CCD_EXPOSURE_MAX=600.0, CCD_CONFIG={'NIGHT': {'GAIN': 250, 'BINNING': 1}})
+    answer = get()
+    assert (answer['darks'], answer['pictures'], answer['latest']) == ([], [], None)
+    assert answer['limits'] == [60, 250]  # the camera cannot expose for longer
+    assert answer['synthetic'] == {'enabled': False, 'profile': None}
+
+    dark_page.add_image(timedelta(minutes=2), 20.26)
+    dark_page.add_image(timedelta(days=3), 18.0)
+    dark_page.add_image(timedelta(days=2), -273.15)
+    dark_page.add_image(timedelta(days=40), 5.0)
+    _add_master_set(dark_page.camera_id, 100)
+    ids = {gain: _add_master_set(dark_page.camera_id, gain)['dark_ids'][0] for gain in (110, 120, 130)}
+    IndiAllSkyDbDarkFrameTable.query.filter_by(id=ids[110]).one().active = False
+    IndiAllSkyDbDarkFrameTable.query.filter_by(id=ids[120]).one().temp = None
+    IndiAllSkyDbDarkFrameTable.query.filter_by(id=ids[130]).one().getFilesystemPath().unlink()
+    db.session.commit()
+    answer = get()
+    assert (answer['darks'], answer['darks_without_temperature']) == ([[1.0, 100.0, 20.0]], 1)
+    assert answer['pictures'] == [[1, 0.0, 3]]
+    assert answer['temperatures'] == [[18, 1], [20, 1]]
+    assert answer['latest'] == {'exposure': 1.0, 'gain': 0.0, 'temperature': 20.3, 'recent': True}
+
+    assert dark_page.client.get(URL + 'map').status_code == 400
+
+
+def test_map_explains_synthetic_darks_from_the_sensor_profile(dark_page):
+    page = dark_page.client.get('/indi-allsky/darks').get_data(as_text=True)
+    assert 'Preview synthetic darks' in page and 'measurement of the sensor</a> first' in page
+
+    folder = Path(dark_page.entry.data['IMAGE_FOLDER']).joinpath('darks')
+    folder.mkdir(exist_ok=True)
+    zeros = numpy.zeros((48, 64), numpy.float32)
+    SensorProfile(
+        SensorInfo(
+            camera='camera', bitdepth=16, binning=1, offset=0, white_balance=(0, 0), gain_high=300.0, gain_low=None,
+            switch_gain=None, temperature=29.2, energy=0.8, rate_low=1.0, pedestal=(0, 0, 0, 0),
+            counts_per_electron=(1, 1, 1, 1), sky_noise=1.0, max_exposure=60.0,
+        ),
+        offset_high=zeros, darkrate=zeros, deviation=zeros, stability=zeros, reliability=zeros,
+        dq=numpy.zeros((48, 64), numpy.int16),
+    ).write(folder.joinpath('profile_map.fit'))
+    db.session.add(IndiAllSkyDbSensorProfileTable(
+        filename='darks/profile_map.fit', camera_id=dark_page.camera_id, bitdepth=16, binmode=1, temp=29.2, data={},
+    ))
+    db.session.commit()
+    dark_page.configure(IMAGE_CALIBRATE_DARK_PROFILE=True)
+
+    answer = dark_page.client.get(f'{URL}map?camera_id={dark_page.camera_id}').get_json()
+    assert answer['synthetic'] == {'enabled': True, 'profile': {
+        'gain_scale': 'decibel', 'gain_high': 300.0, 'switch_gain': None, 'rate_low': 1.0,
+        'temperature': 29.2, 'energy': 0.8, 'max_exposure': 60.0,
+    }}
+    page = dark_page.client.get('/indi-allsky/darks').get_data(as_text=True)
+    assert 'Show synthetic darks' in page and 'Synthetic darks are <strong>on</strong>' in page
+    assert '#image-IMAGE_CALIBRATE_DARK_PROFILE' in page
+
+    # a damaged file hides the preview, not the map
+    folder.joinpath('profile_map.fit').write_bytes(b'damaged')
+    answer = dark_page.client.get(f'{URL}map?camera_id={dark_page.camera_id}').get_json()
+    assert answer['synthetic'] == {'enabled': True, 'profile': None}
 
 
 def test_page_offers_the_sensor_measurement(dark_page):

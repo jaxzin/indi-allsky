@@ -6,6 +6,7 @@ import io
 import tempfile
 import json
 import hashlib
+from collections import Counter
 from collections import OrderedDict
 from functools import wraps
 import time
@@ -55,10 +56,12 @@ from ..dark_library import update_camera_temperature_preferences
 from ..dark_library import validate_temperature_range
 from ..capture_state import CameraCapabilities
 from ..capture_state import build_effective_capture_state
+from ..sensor_profile import SensorProfile
 from ..sensor_profile_capture import FIT_SECONDS
 from ..sensor_profile_capture import capture_seconds
 from ..sensor_profile_capture import plan_before_search
 from ..temperature import resolve_temperature
+from ..temperature import usable_temperature
 
 from cryptography.fernet import InvalidToken
 
@@ -1075,27 +1078,37 @@ def _dark_profile_seconds(camera, config, capabilities):
     return capture_seconds(plan) + FIT_SECONDS
 
 
-def _dark_profile_context(camera, config):
-    context = {
-        'enabled': bool(config.get('IMAGE_CALIBRATE_DARK', True) and config.get('IMAGE_CALIBRATE_DARK_PROFILE')),
-        'error': None,
-        'estimated_minutes': None,
-        'latest': None,
-    }
-    try:
-        capabilities = CameraCapabilities.from_camera(camera)
-        context['estimated_minutes'] = round(_dark_profile_seconds(camera, config, capabilities) / 60)
-        binning = capabilities.clamp_binning(config['CCD_CONFIG']['NIGHT']['BINNING'])
-    except (KeyError, TypeError, ValueError) as error:
-        context['error'] = str(error)
-        return context
-
-    latest = IndiAllSkyDbSensorProfileTable.query\
+def _dark_latest_profile(camera, binning):
+    return IndiAllSkyDbSensorProfileTable.query\
         .filter(IndiAllSkyDbSensorProfileTable.camera_id == camera.id)\
         .filter(IndiAllSkyDbSensorProfileTable.binmode == binning)\
         .filter(IndiAllSkyDbSensorProfileTable.active == sa_true())\
         .order_by(IndiAllSkyDbSensorProfileTable.createDate.desc(), IndiAllSkyDbSensorProfileTable.id.desc())\
         .first()
+
+
+def _dark_profile_enabled(config):
+    return bool(config.get('IMAGE_CALIBRATE_DARK', True) and config.get('IMAGE_CALIBRATE_DARK_PROFILE'))
+
+
+def _dark_profile_context(camera, config):
+    context = {
+        'enabled': _dark_profile_enabled(config),
+        'error': None,
+        'estimated_minutes': None,
+        'latest': None,
+    }
+    binning = None
+    try:
+        capabilities = CameraCapabilities.from_camera(camera)
+        binning = capabilities.clamp_binning(config['CCD_CONFIG']['NIGHT']['BINNING'])
+        context['estimated_minutes'] = round(_dark_profile_seconds(camera, config, capabilities) / 60)
+    except (KeyError, TypeError, ValueError) as error:
+        context['error'] = str(error)
+        if binning is None:
+            return context
+
+    latest = _dark_latest_profile(camera, binning)
     if latest is not None:
         context['latest'] = {
             'createDate': latest.createDate,
@@ -1104,6 +1117,93 @@ def _dark_profile_context(camera, config):
             'exists': latest.getFilesystemPath().is_file(),
         }
     return context
+
+
+DARK_MAP_DAYS = 30
+
+
+def _dark_map_profile(camera, binning):
+    """What the page needs to explain a synthetic dark, or None without a usable sensor profile."""
+    entry = _dark_latest_profile(camera, binning)
+    if entry is None:
+        return None
+    try:
+        info = SensorProfile.read(entry.getFilesystemPath(), layers=()).info
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        app.logger.warning('Unable to read sensor profile %s: %s', entry.filename, str(error))
+        return None
+    return {name: getattr(info, name) for name in (
+        'gain_scale', 'gain_high', 'switch_gain', 'rate_low', 'temperature', 'energy', 'max_exposure',
+    )}
+
+
+def _dark_map(camera, config):
+    """The darks of one camera, and how often its pictures needed each of them."""
+    capabilities = CameraCapabilities.from_camera(camera)
+    state = build_effective_capture_state(config, capabilities)
+    binning = capabilities.clamp_binning(config['CCD_CONFIG']['NIGHT']['BINNING'])
+    profiles = [profile for profile in state.profiles if profile.binning == binning]
+
+    darks = []
+    without_temperature = 0
+    frames = IndiAllSkyDbDarkFrameTable.query\
+        .filter(IndiAllSkyDbDarkFrameTable.camera_id == camera.id)\
+        .filter(IndiAllSkyDbDarkFrameTable.binmode == binning)\
+        .filter(IndiAllSkyDbDarkFrameTable.active == sa_true())
+    for frame in frames:
+        if not frame.getFilesystemPath().is_file():
+            continue
+        temperature = usable_temperature(frame.temp)
+        if temperature is None:
+            without_temperature += 1
+            continue
+        darks.append([float(frame.exposure), float(frame.gain), round(temperature, 1)])
+
+    pictures = Counter()
+    temperatures = Counter()
+    latest = None
+    now = datetime.now()
+    rows = db.session.query(
+        IndiAllSkyDbImageTable.createDate,
+        IndiAllSkyDbImageTable.exposure,
+        IndiAllSkyDbImageTable.gain,
+        IndiAllSkyDbImageTable.temp,
+    )\
+        .filter(IndiAllSkyDbImageTable.camera_id == camera.id)\
+        .filter(IndiAllSkyDbImageTable.binmode == binning)\
+        .filter(IndiAllSkyDbImageTable.createDate > now - timedelta(days=DARK_MAP_DAYS))
+    for date, exposure, gain, temperature in rows:
+        # Whole seconds, rounded up, are as fine as the map gets.
+        pictures[max(1, math.ceil(round(exposure, 3))), round(gain, 1)] += 1
+        temperature = usable_temperature(temperature)
+        if temperature is None:
+            continue
+        temperatures[round(temperature)] += 1
+        if latest is None or date > latest[0]:
+            latest = (date, exposure, gain, temperature)
+
+    return {
+        'days': DARK_MAP_DAYS,
+        'darks': darks,
+        'darks_without_temperature': without_temperature,
+        'pictures': [[*setting, count] for setting, count in sorted(pictures.items())],
+        'temperatures': [[degree, count] for degree, count in sorted(temperatures.items())],
+        # The configured limits, as far as the camera can go.
+        'limits': [
+            max(state.exposure_max, *(e for profile in profiles for e in profile.calibration_exposures), 1),
+            max(0, *(profile.gain_max for profile in profiles)),
+        ],
+        'latest': latest and {
+            'exposure': latest[1],
+            'gain': latest[2],
+            'temperature': round(latest[3], 1),
+            'recent': now - latest[0] < timedelta(minutes=15),
+        },
+        'synthetic': {
+            'enabled': _dark_profile_enabled(config),
+            'profile': _dark_map_profile(camera, binning),
+        },
+    }
 
 
 def _dark_validate_temperature_series(options, reading, camera_id, config):
@@ -1881,6 +1981,19 @@ class DarkFramesView(TemplateView):
         )
 
         return context
+
+
+class JsonDarkMapView(BaseView):
+    methods = ['GET']
+    decorators = [login_required]
+
+    def dispatch_request(self):
+        try:
+            camera_id = int(request.args['camera_id'])
+        except (KeyError, ValueError):
+            return jsonify({'error': 'Select a valid camera.'}), 400
+        self.cameraSetup(camera_id=camera_id)
+        return jsonify(_dark_map(self.camera, self.indi_allsky_config))
 
 
 class AjaxDarkAutomationPlanView(BaseView):
@@ -16222,6 +16335,7 @@ bp_allsky.add_url_rule('/camera', view_func=CameraLensView.as_view('camera_lens_
 bp_allsky.add_url_rule('/lag', view_func=ImageLagView.as_view('image_lag_view', template_name='lag.html'))
 bp_allsky.add_url_rule('/adu', view_func=RollingAduView.as_view('rolling_adu_view', template_name='adu.html'))
 bp_allsky.add_url_rule('/darks', view_func=DarkFramesView.as_view('darks_view', template_name='darks.html'))
+bp_allsky.add_url_rule('/ajax/darks/map', view_func=JsonDarkMapView.as_view('ajax_darks_map_view'))
 bp_allsky.add_url_rule('/ajax/darks/plan', view_func=AjaxDarkAutomationPlanView.as_view('ajax_darks_plan_view'))
 bp_allsky.add_url_rule('/ajax/darks/start', view_func=AjaxDarkAutomationStartView.as_view('ajax_darks_start_view'))
 bp_allsky.add_url_rule('/ajax/darks/profile', view_func=AjaxDarkProfileStartView.as_view('ajax_darks_profile_view'))
