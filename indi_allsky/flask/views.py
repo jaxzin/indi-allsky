@@ -53,6 +53,7 @@ from ..dark_library import validate_temperature_range
 from ..capture_state import CameraCapabilities
 from ..capture_state import build_effective_capture_state
 from ..sensor_profile import SensorProfile
+from ..sensors_mapping import resolve_temp_unit
 from ..sensor_profile_capture import FIT_SECONDS
 from ..sensor_profile_capture import capture_seconds
 from ..sensor_profile_capture import plan_before_search
@@ -1166,6 +1167,7 @@ def _dark_map(camera, config):
 
     return {
         'days': DARK_MAP_DAYS,
+        'unit': str(config.get('TEMP_DISPLAY') or 'c').lower(),
         'darks': darks,
         'darks_without_temperature': without_temperature,
         'pictures': [[*setting, count] for setting, count in sorted(pictures.items())],
@@ -1926,6 +1928,7 @@ class DarkFramesView(TemplateView):
         context['bpm_summary'] = _dark_library_table_summary(b_info_list)
         context['dark_analysis'] = dark_analysis
         context['dark_execution_preview'] = dark_execution_preview
+        context['temperature_unit'] = resolve_temp_unit(self.indi_allsky_config)
         context['dark_profile'] = _dark_profile_context(self.camera, self.indi_allsky_config)
         dark_config_can_save = _can_save_standard_configuration()
         dark_automation_authorized = bool(

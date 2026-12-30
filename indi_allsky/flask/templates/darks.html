@@ -2,10 +2,16 @@
 
 {% block title %}{{ website_title }}: {{ page_title }}{% endblock %}
 
+{# Temperatures are stored in °C and shown in the unit from the configuration. A span is a difference between two of them. #}
+{% set temperature_scale = 1.8 if temperature_unit == '°F' else 1 %}
+{% set temperature_zero = {'°F': 32, 'K': 273.15}.get(temperature_unit, 0) %}
+{% macro degrees(value) %}{{ "%0.1f"|format((value | float) * temperature_scale + temperature_zero) }}{% endmacro %}
+{% macro span(value) %}{{ "%g"|format((value | float) * temperature_scale) }}{{ temperature_unit }}{% endmacro %}
+
 {% block head %}
 <link href="{{ url_for('indi_allsky.static', filename='DataTables/datatables.min.css') }}" rel="stylesheet">
 <script src="{{ url_for('indi_allsky.static', filename='DataTables/datatables.min.js') }}"></script>
-<script src="{{ url_for('indi_allsky.static', filename='js/dark_map.js') }}?v=1"></script>
+<script src="{{ url_for('indi_allsky.static', filename='js/dark_map.js') }}?v=2"></script>
 
 <style>
 .dark-section-tabs {
@@ -2705,7 +2711,7 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
                 {% elif not dark_profile.latest.exists %}
                 <strong class="tw:text-warning">The file of the last measurement is missing.</strong> Measure the sensor again.
                 {% else %}
-                <strong>Last measured {{ dark_profile.latest.createDate.strftime('%Y-%m-%d %H:%M') }}</strong>{% if dark_profile.latest.temp is not none %} at {{ "%0.1f"|format(dark_profile.latest.temp) }}°C{% endif %}{% if dark_profile.latest.masked_pixels is not none %} · {{ dark_profile.latest.masked_pixels }} unreliable pixel{% if dark_profile.latest.masked_pixels != 1 %}s{% endif %}{% endif %}
+                <strong>Last measured {{ dark_profile.latest.createDate.strftime('%Y-%m-%d %H:%M') }}</strong>{% if dark_profile.latest.temp is not none %} at {{ degrees(dark_profile.latest.temp) }}{{ temperature_unit }}{% endif %}{% if dark_profile.latest.masked_pixels is not none %} · {{ dark_profile.latest.masked_pixels }} unreliable pixel{% if dark_profile.latest.masked_pixels != 1 %}s{% endif %}{% endif %}
                 {% endif %}
             </div>
             {% if dark_profile.latest and dark_profile.latest.exists and not dark_profile.enabled %}
@@ -2838,7 +2844,7 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
                                 data-activate-selection='{{ library.activatable_selection | tojson | forceescape }}'
                                 data-deactivate-selection='{{ library.active_selection | tojson | forceescape }}'>
                                 <span class="dark-library-scope-nav-main"><strong>{{ library.friendly_name }}</strong>{% if library.current %}<span class="tw:badge tw:badge-ghost tw:badge-sm">Current</span>{% endif %}<span class="dark-library-scope-role-badge dark-library-action-scope-badge tw:badge tw:badge-neutral">Actions</span></span>
-                                <span class="dark-library-scope-nav-meta"><span>{{ library.master_set_count }} set{% if library.master_set_count != 1 %}s{% endif %} · temperature groups ±{{ "%g"|format(library.temperature_range) }}°C</span><span>{{ library.size }}</span></span>
+                                <span class="dark-library-scope-nav-meta"><span>{{ library.master_set_count }} set{% if library.master_set_count != 1 %}s{% endif %} · temperature groups ±{{ span(library.temperature_range) }}</span><span>{{ library.size }}</span></span>
                             </button>
                         </div>
                     {% endfor %}
@@ -2965,7 +2971,7 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
                                         data-deactivate-selection='{{ master.active_selection | tojson | forceescape }}'
                                         aria-label="Add gain {{ '%g'|format(master.gain) }}, {{ '%g'|format(master.exposure) }} second master set to the selection"
                                         {% if dark_library_task_active %}disabled{% endif %}></td>
-                                    <td><span class="dark-library-master-details"><span class="tw:font-mono tw:font-semibold">gain {{ "%g"|format(master.gain) }} · {{ "%g"|format(master.exposure) }}s · {% if master.temperature is not none and master.temperature < -100 %}no camera temperature{% elif master.temperature is not none %}{{ "%0.1f"|format(master.temperature) }}°C{% else %}no temperature{% endif %}</span><span class="tw:text-base-content/50">{% if master.paired %}dark + map{% else %}unpaired{% endif %}{% if master.eligibility_reason_label and not master.staged %} · {{ master.eligibility_reason_label }}{% endif %}</span></span></td>
+                                    <td><span class="dark-library-master-details"><span class="tw:font-mono tw:font-semibold">gain {{ "%g"|format(master.gain) }} · {{ "%g"|format(master.exposure) }}s · {% if master.temperature is not none and master.temperature < -100 %}no camera temperature{% elif master.temperature is not none %}{{ degrees(master.temperature) }}{{ temperature_unit }}{% else %}no temperature{% endif %}</span><span class="tw:text-base-content/50">{% if master.paired %}dark + map{% else %}unpaired{% endif %}{% if master.eligibility_reason_label and not master.staged %} · {{ master.eligibility_reason_label }}{% endif %}</span></span></td>
                                     <td>{% if master.staged %}<span class="tw:badge tw:badge-info tw:badge-sm">Being captured</span>{% elif master.status == 'active' %}<span class="tw:badge tw:badge-success tw:badge-sm">Active</span>{% elif master.status == 'inactive' %}<span class="tw:badge tw:badge-warning tw:badge-sm">Inactive</span>{% else %}<span class="tw:badge tw:badge-warning tw:badge-outline tw:badge-sm">Mixed</span>{% endif %}</td>
                                     <td class="tw:whitespace-nowrap tw:text-base-content/60">{{ master.size }}</td>
                                     <td><span class="dark-library-master-buttons">
@@ -3117,8 +3123,8 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
                         <a class="tw:link" href="{{ url_for('indi_allsky.config_view') }}#image-IMAGE_CALIBRATE_DARK_PROFILE">Change the setting</a>
                     </p>
                     <p class="dark-map-help tw:text-xs tw:text-base-content/60">
-                        Green cells have a dark at the selected temperature. Amber is 5°C away, red is 15°C or more, and grey cells have no dark.
-                        <span data-map="synthetic-note">A blue bar means that a synthetic dark is needed, because no real dark is within 1°C. Select a cell to see how it is made.</span>
+                        Green cells have a dark at the selected temperature. Amber is {{ span(5) }} away, red is {{ span(15) }} or more, and grey cells have no dark.
+                        <span data-map="synthetic-note">A blue bar means that a synthetic dark is needed, because no real dark is within {{ span(1) }}. Select a cell to see how it is made.</span>
                         The more pictures of the last 30 days used a cell or a temperature, the more solid it is. The outline marks the latest settings.
                     </p>
                         </div>
@@ -3231,8 +3237,8 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
                                         {% elif dark.temp < -100 %}
                                         <span class="tw:text-base-content">No camera temperature</span>
                                         {% else %}
-                                        <span class="tw:text-base-content">{{ "%0.1f"|format(dark.temp | float) }}°C</span>
-                                        <span class="tw:block tw:text-[0.625rem] tw:text-base-content/50">usable {{ "%0.1f"|format(dark.temperature_min) }} to {{ "%0.1f"|format(dark.temperature_max) }}°C</span>
+                                        <span class="tw:text-base-content">{{ degrees(dark.temp) }}{{ temperature_unit }}</span>
+                                        <span class="tw:block tw:text-[0.625rem] tw:text-base-content/50">usable {{ degrees(dark.temperature_min) }} to {{ degrees(dark.temperature_max) }}{{ temperature_unit }}</span>
                                         {% endif %}
                                     </td>
                                     <td class="dark-col-diagnostic tw:font-mono">{{ "%0.1f"|format(dark.adu | float) }}</td>
@@ -3370,8 +3376,8 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
                                         {% elif bpm.temp < -100 %}
                                         <span class="tw:text-base-content">No camera temperature</span>
                                         {% else %}
-                                        <span class="tw:text-base-content">{{ "%0.1f"|format(bpm.temp | float) }}°C</span>
-                                        <span class="tw:block tw:text-[0.625rem] tw:text-base-content/50">usable {{ "%0.1f"|format(bpm.temperature_min) }} to {{ "%0.1f"|format(bpm.temperature_max) }}°C</span>
+                                        <span class="tw:text-base-content">{{ degrees(bpm.temp) }}{{ temperature_unit }}</span>
+                                        <span class="tw:block tw:text-[0.625rem] tw:text-base-content/50">usable {{ degrees(bpm.temperature_min) }} to {{ degrees(bpm.temperature_max) }}{{ temperature_unit }}</span>
                                         {% endif %}
                                     </td>
                                     <td class="dark-col-diagnostic tw:font-mono">{{ "%0.1f"|format(bpm.adu | float) }}</td>

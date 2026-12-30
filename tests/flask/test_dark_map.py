@@ -193,6 +193,29 @@ def test_page_opens_on_the_cell_in_use_which_looks_like_its_cell_in_the_map():
     assert views == [True, False, True] and looks is None
 
 
+@pytest.mark.parametrize('unit, title, now, number, limit', (
+    ('c', 'within 5° of 23.0\u00a0°C', 'Now 23.0\u00a0°C', '\u22123°', '3\u00a0°C colder, and the limit is 1\u00a0°C.'),
+    ('f', 'within 9° of 73.4\u00a0°F', 'Now 73.4\u00a0°F', '\u22125°', '5.4\u00a0°F colder, and the limit is 1.8\u00a0°F.'),
+    ('k', 'within 5\u00a0K of 296.1\u00a0K', 'Now 296.1\u00a0K', '\u22123', '3\u00a0K colder, and the limit is 1\u00a0K.'),
+))
+def test_temperatures_use_the_configured_unit(unit, title, now, number, limit):
+    data = {**DATA, 'unit': unit, 'latest': {**DATA['latest'], 'temperature': 23}}
+    texts = run("""(() => {
+        const map = new DarkMap(root, data);
+        map.expanded = true;
+        map.draw();
+        const [row, column] = map.current;
+        const number = map.cells[row][column].children[2].textContent;
+        map.select(row, column);
+        map.showDetails();
+        return [part('title').textContent, part('now').textContent, number,
+            part('details-text').children.map(child => child.textContent || '').join(' ')];
+    })()""", PAGE, data=data)
+    assert texts[0].endswith(title)
+    assert texts[1:3] == [now, number]
+    assert limit in texts[3]
+
+
 def test_switches_start_as_expected_and_the_grid_choice_is_remembered():
     state = """(() => {
         const read = () => ['fine', 'synthetic', 'filter'].map(name => part(name).checked);
