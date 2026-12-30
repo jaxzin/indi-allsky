@@ -41,7 +41,7 @@
             <div class="tw:card-body tw:p-6 tw:flex tw:flex-col tw:gap-4">
                 <span class="tw:text-[0.625rem] tw:font-bold tw:uppercase tw:tracking-widest tw:text-base-content/50">Dark Calibration & Bad Pixel Map</span>
 
-                <!-- Dark, BPM & Fix Holes Toggles -->
+                <!-- Dark, Sensor Profile, BPM & Fix Holes Toggles -->
                 <div class="tw:grid tw:grid-cols-1 sm:tw:grid-cols-3 tw:gap-4 tw:py-3 tw:border-b tw:border-base-300/60">
                     <div class="tw:flex tw:items-center tw:justify-between tw:p-3 tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:border tw:border-base-300">
                         <div class="tw:flex tw:flex-col">
@@ -50,6 +50,14 @@
                         </div>
                         {{ form_config.IMAGE_CALIBRATE_DARK(class='tw:toggle tw:toggle-primary tw:toggle-sm') }}
                         <div id="IMAGE_CALIBRATE_DARK-error" class="tw:text-error tw:text-xs tw:mt-1" style="display: none;"></div>
+                    </div>
+                    <div class="tw:flex tw:items-center tw:justify-between tw:p-3 tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:border tw:border-base-300">
+                        <div class="tw:flex tw:flex-col">
+                            <span class="tw:text-[0.625rem] tw:font-bold tw:uppercase tw:tracking-wider tw:text-base-content/80">{{ form_config.IMAGE_CALIBRATE_DARK_PROFILE.label.text }}</span>
+                            <span class="tw:text-[0.625rem] tw:text-base-content/40">Makes a matching synthetic dark for each picture. Run darks.py profile first.</span>
+                        </div>
+                        {{ form_config.IMAGE_CALIBRATE_DARK_PROFILE(class='tw:toggle tw:toggle-primary tw:toggle-sm') }}
+                        <div id="IMAGE_CALIBRATE_DARK_PROFILE-error" class="tw:text-error tw:text-xs tw:mt-1" style="display: none;"></div>
                     </div>
                     <div class="tw:flex tw:items-center tw:justify-between tw:p-3 tw:bg-base-100 tw:rounded-[var(--radius-box)] tw:border tw:border-base-300">
                         <div class="tw:flex tw:flex-col">

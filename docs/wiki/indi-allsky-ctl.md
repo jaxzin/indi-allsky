@@ -111,6 +111,9 @@ sudo indi-allsky-ctl darks tempsigmaclip
 # or
 sudo indi-allsky-ctl darks tempaverage
 
+# Sensor profile, to make synthetic darks for all settings from one short run:
+sudo indi-allsky-ctl darks profile
+
 # Aliases:
 sudo indi-allsky-ctl generate-darks sigmaclip
 sudo indi-allsky-ctl capture-darks sigmaclip
@@ -118,7 +121,7 @@ sudo indi-allsky-ctl capture-darks sigmaclip
 *(Ensure `indi-allsky` service is stopped before taking dark frames).*
 
 ### Delete / Flush Dark Calibration Frames
-Purge all master dark calibration frames from disk and database:
+Purge all master dark calibration frames, bad pixel maps and sensor profiles from disk and database:
 ```bash
 sudo indi-allsky-ctl darks flush
 # Alias:

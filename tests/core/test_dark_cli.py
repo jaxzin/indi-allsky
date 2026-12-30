@@ -21,6 +21,21 @@ def _legacy_dark_module(capture_class):
     return module
 
 
+def test_profile_action_runs_the_profile_command(monkeypatch):
+    calls = []
+
+    class Capture:
+        def profile(self):
+            calls.append((self.binning, self.bitmax))
+
+    monkeypatch.setitem(sys.modules, 'indi_allsky.darks', _legacy_dark_module(Capture))
+    monkeypatch.setattr('locale.setlocale', lambda *args: None)
+    monkeypatch.setattr('multiprocessing.set_start_method', lambda *args, **kwargs: None)
+    monkeypatch.setattr(sys, 'argv', ['darks.py', 'profile'])
+    runpy.run_path(str(REPOSITORY_ROOT.joinpath('darks.py')), run_name='__main__')
+    assert calls == [(1, 0)]
+
+
 def test_legacy_cli_arguments_still_configure_and_run_unchanged(monkeypatch):
     captures = []
 

@@ -19,6 +19,7 @@ __all__ = (
     'IndiAllSkyDbImageTable',
     'IndiAllSkyDbBadPixelMapTable',
     'IndiAllSkyDbDarkFrameTable',
+    'IndiAllSkyDbSensorProfileTable',
     'IndiAllSkyDbVideoTable',
     'IndiAllSkyDbMiniVideoTable',
     'IndiAllSkyDbKeogramTable',
@@ -110,6 +111,7 @@ class IndiAllSkyDbCameraTable(db.Model):
     startrailvideos = db.relationship('IndiAllSkyDbStarTrailsVideoTable', back_populates='camera')
     darkframes = db.relationship('IndiAllSkyDbDarkFrameTable', back_populates='camera')
     badpixelmaps = db.relationship('IndiAllSkyDbBadPixelMapTable', back_populates='camera')
+    sensorprofiles = db.relationship('IndiAllSkyDbSensorProfileTable', back_populates='camera')
     fitsimages = db.relationship('IndiAllSkyDbFitsImageTable', back_populates='camera')
     rawimages = db.relationship('IndiAllSkyDbRawImageTable', back_populates='camera')
     panoramaimages = db.relationship('IndiAllSkyDbPanoramaImageTable', back_populates='camera')
@@ -471,6 +473,53 @@ class IndiAllSkyDbDarkFrameTable(IndiAllSkyDbFileBase):
     def s3_key(self):
         # virtual property
         return None
+
+
+class IndiAllSkyDbSensorProfileTable(IndiAllSkyDbFileBase):
+    """Files from which a synthetic dark can be made for any exposure, gain and temperature"""
+    __tablename__ = 'sensorprofile'
+
+    id = db.Column(db.Integer, primary_key=True)
+    filename = db.Column(db.String(length=255), unique=True, nullable=False)
+    mask_filename = db.Column(db.String(length=255), nullable=True)
+    createDate = db.Column(db.DateTime(), nullable=False, index=True, server_default=db.func.now())
+    bitdepth = db.Column(db.Integer, nullable=False, index=True)
+    binmode = db.Column(db.Integer, server_default='1', nullable=False, index=True)
+    temp = db.Column(db.Float, nullable=True)
+    active = db.Column(db.Boolean, server_default=expression.true(), nullable=False, index=True)
+    data = db.Column(db.JSON, index=True)
+    fileSize = db.Column(db.Integer, nullable=True)
+    width = db.Column(db.Integer, nullable=True, index=True)
+    height = db.Column(db.Integer, nullable=True, index=True)
+    camera_id = db.Column(db.Integer, db.ForeignKey('camera.id'), nullable=False)
+    camera = db.relationship('IndiAllSkyDbCameraTable', back_populates='sensorprofiles')
+
+
+    def __repr__(self):
+        return '<SensorProfile {0:s}>'.format(self.filename)
+
+
+    @property
+    def thumbnail_uuid(self):
+        return None  # virtual column
+
+
+    @property
+    def remote_url(self):
+        return None  # virtual column
+
+
+    @property
+    def s3_key(self):
+        return None  # virtual column
+
+
+    def deleteFile(self):
+        super().deleteFile()
+
+        if self.mask_filename:
+            # absolute names replace the folder
+            Path(app.config['INDI_ALLSKY_IMAGE_FOLDER']).joinpath(self.mask_filename).unlink(missing_ok=True)
 
 
 class IndiAllSkyDbBadPixelMapTable(IndiAllSkyDbFileBase):

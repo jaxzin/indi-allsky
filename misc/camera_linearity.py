@@ -80,6 +80,7 @@ class CameraLinearityTest(object):
                 sys.exit(1)
 
         self.config = self._config_obj.config
+        self.config['CCD_TEMP_SCRIPT'] = ''  # not run here, the FITS header has the temperature
 
         self.sensors_temp_av = Array('f', [0.0 for x in range(60)])
         self.sensors_user_av = Array('f', [0.0 for x in range(110)])

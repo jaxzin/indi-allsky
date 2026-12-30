@@ -84,6 +84,7 @@ from .models import IndiAllSkyDbKeogramTable
 from .models import IndiAllSkyDbStarTrailsTable
 from .models import IndiAllSkyDbStarTrailsVideoTable
 from .models import IndiAllSkyDbDarkFrameTable
+from .models import IndiAllSkyDbSensorProfileTable
 from .models import IndiAllSkyDbBadPixelMapTable
 from .models import IndiAllSkyDbRawImageTable
 from .models import IndiAllSkyDbFitsImageTable
@@ -4161,6 +4162,7 @@ class ConfigView(FormView):
             'IMAGE_ASI676MC_REPAIR__HIGHLIGHT_BLEND_END_RATIO'   : asi676mc_repair_config.get('HIGHLIGHT_BLEND_END_RATIO', asi676mc_repair_defaults['HIGHLIGHT_BLEND_END_RATIO']),
             'IMAGE_ASI676MC_REPAIR__CHUNK_ROWS'                  : asi676mc_repair_config.get('CHUNK_ROWS', asi676mc_repair_defaults['CHUNK_ROWS']),
             'IMAGE_CALIBRATE_DARK'           : self.indi_allsky_config.get('IMAGE_CALIBRATE_DARK', True),
+            'IMAGE_CALIBRATE_DARK_PROFILE'   : self.indi_allsky_config.get('IMAGE_CALIBRATE_DARK_PROFILE', False),
             'IMAGE_CALIBRATE_BPM'            : self.indi_allsky_config.get('IMAGE_CALIBRATE_BPM', False),
             'IMAGE_CALIBRATE_FIX_HOLES'      : self.indi_allsky_config.get('IMAGE_CALIBRATE_FIX_HOLES', False),
             'IMAGE_CALIBRATE_HOLE_THOLD'     : self.indi_allsky_config.get('IMAGE_CALIBRATE_HOLE_THOLD', 30),
@@ -5242,6 +5244,7 @@ class AjaxConfigView(BaseView):
         asi676mc_repair_config['HIGHLIGHT_BLEND_END_RATIO']   = float(request.json['IMAGE_ASI676MC_REPAIR__HIGHLIGHT_BLEND_END_RATIO'])
         asi676mc_repair_config['CHUNK_ROWS']                  = int(request.json['IMAGE_ASI676MC_REPAIR__CHUNK_ROWS'])
         self.indi_allsky_config['IMAGE_CALIBRATE_DARK']                 = bool(request.json['IMAGE_CALIBRATE_DARK'])
+        self.indi_allsky_config['IMAGE_CALIBRATE_DARK_PROFILE']         = bool(request.json['IMAGE_CALIBRATE_DARK_PROFILE'])
         self.indi_allsky_config['IMAGE_CALIBRATE_BPM']                  = bool(request.json['IMAGE_CALIBRATE_BPM'])
         self.indi_allsky_config['IMAGE_CALIBRATE_FIX_HOLES']            = bool(request.json['IMAGE_CALIBRATE_FIX_HOLES'])
         self.indi_allsky_config['IMAGE_CALIBRATE_HOLE_THOLD']           = int(request.json['IMAGE_CALIBRATE_HOLE_THOLD'])
@@ -6537,6 +6540,7 @@ class Fits2JpegView(BaseView):
 
 
         p_config = self.indi_allsky_config.copy()
+        p_config['CCD_TEMP_SCRIPT'] = ''  # the FITS header has the temperature of the picture
 
 
         try:
@@ -8311,6 +8315,22 @@ class AjaxSystemInfoView(BaseView):
                 darkframe_notfound_list.append(d)
 
 
+        ### Sensor profiles
+        sensorprofile_entries = IndiAllSkyDbSensorProfileTable.query\
+            .order_by(IndiAllSkyDbSensorProfileTable.createDate.asc())
+
+
+        sensorprofile_entries_count = sensorprofile_entries.count()
+        message_list.append('<p>Sensor Profiles: {0:d}</p>'.format(sensorprofile_entries_count))
+
+        app.logger.info('Searching %d sensor profiles...', sensorprofile_entries_count)
+        sensorprofile_notfound_list = list()
+        for sp in sensorprofile_entries:
+            if not sp.validateFile():
+                #logger.warning('Entry not found on filesystem: %s', sp.filename)
+                sensorprofile_notfound_list.append(sp)
+
+
         ### Videos
         video_entries = IndiAllSkyDbVideoTable.query\
             .filter(
@@ -8455,6 +8475,7 @@ class AjaxSystemInfoView(BaseView):
         app.logger.warning('Panorama Images not found: %d', len(panorama_image_notfound_list))
         app.logger.warning('Bad pixel maps not found: %d', len(badpixelmap_notfound_list))
         app.logger.warning('Dark frames not found: %d', len(darkframe_notfound_list))
+        app.logger.warning('Sensor profiles not found: %d', len(sensorprofile_notfound_list))
         app.logger.warning('Videos not found: %d', len(video_notfound_list))
         app.logger.warning('Mini Videos not found: %d', len(mini_video_notfound_list))
         app.logger.warning('Keograms not found: %d', len(keogram_notfound_list))
@@ -8487,6 +8508,10 @@ class AjaxSystemInfoView(BaseView):
 
         message_list.append('<p>Removed {0:d} missing dark frame entries</p>'.format(len(darkframe_notfound_list)))
         [db.session.delete(d) for d in darkframe_notfound_list]
+
+
+        message_list.append('<p>Removed {0:d} missing sensor profile entries</p>'.format(len(sensorprofile_notfound_list)))
+        [db.session.delete(sp) for sp in sensorprofile_notfound_list]
 
 
         message_list.append('<p>Removed {0:d} missing video entries</p>'.format(len(video_notfound_list)))
@@ -11067,6 +11092,7 @@ class JsonImageProcessingView(JsonView):
         # disable these
         p_config['ADSB']['ENABLE']                       = False
         p_config['SATELLITE_TRACK']['ENABLE']            = False
+        p_config['CCD_TEMP_SCRIPT']                      = ''  # the FITS header has the temperature of the picture
 
         # SQM_ROI
         sqm_roi_x1 = int(request.json['SQM_ROI_X1'])
