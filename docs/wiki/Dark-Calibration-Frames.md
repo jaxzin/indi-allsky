@@ -362,6 +362,21 @@ With **Calculate Darks from Sensor Profile** enabled, indi-allsky uses the first
 
 A picture with a calculated dark does not use a bad pixel map. **Fix Calibration Pin Holes** still works.
 
+### Hot pixels under a bright sky
+
+Hot pixels add less signal when the sky around them is bright. A calculated dark then takes away too much and leaves small dark specks. A profile can hold two optional values that correct this:
+
+| Value in the profile's FITS header | Meaning |
+| --- | --- |
+| `LIGHTAMT` | How much hot pixels weaken under light |
+| `LIGHTPOW` | How fast that loss grows with the light |
+
+The hot part of the dark is multiplied by `exp(-LIGHTAMT × light^LIGHTPOW)`. `light` is the brightness around the pixel above the black level, as a share of the full range at gain 0.
+
+No command sets these values yet. `darks.py profile` cannot measure them, because the camera is covered. It leaves them out, or keeps the ones in the previous profile of the same camera. Without them, the calculated dark has no such correction.
+
+The values have been measured on one camera only. Whether they fit another camera is not known.
+
 ### When to capture again
 
 Capture a new profile after you change the camera, offset, white balance, binning or temperature script, or raise the highest gain. The newest profile is used. Repeating the run also finds more flickering pixels: the new profile keeps the unreliable pixels that earlier profiles of the same camera found.
@@ -372,5 +387,6 @@ Each run also writes `profilemask_….fit` beside the profile in the `darks` fol
 
 ### Limits
 
+- The correction for a bright sky was measured on one camera, a ZWO ASI676MC. It leaves fewer dark specks, but more hot pixels stay slightly bright.
 - The method was tested on real images of a ZWO ASI676MC, whose gain is in steps of 0.1 dB. The command measures the gain unit and also supports cameras with linear gain, but that has only been tested with simulated images.
 - Accuracy drops as the sensor gets further from the temperature of the run. If you need the best result at one setting, add a real master dark for it.

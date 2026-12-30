@@ -158,3 +158,69 @@ def test_camera_settings_from_a_header():
     header = fits.Header({'OFFSET': 10, 'WB_R': 55, 'WB_B': 75})
     assert camera_settings(header, 16, 1) == dict(bitdepth=16, binning=1, offset=10.0, white_balance=(55.0, 75.0))
     assert camera_settings(fits.Header(), -32, 2) == dict(bitdepth=32, binning=2, offset=0.0, white_balance=(0.0, 0.0))
+
+
+LIGHT = dict(light_loss=1.7, light_power=0.65)
+
+
+def test_dark_ignores_the_picture_without_light_values():
+    p = make_profile()
+    picture = np.full(SHAPE, 40000, np.uint16)
+    np.testing.assert_array_equal(p.dark(30, 300, 30.0, picture), p.dark(30, 300, 30.0))
+
+
+@pytest.mark.parametrize('gain, offset, scale', [(300, 'offset_high', 1.0), (175, 'offset_low', 0.95 * 10 ** (-125 / 200))])
+def test_hot_signal_shrinks_with_the_light_around_the_pixel(gain, offset, scale):
+    p = make_profile(**LIGHT)
+    offset = getattr(p, offset)
+    picture = offset + 20000
+    share = 20000 / 65535 / 10 ** (gain / 200)
+    expected = offset + 30 * p.darkrate * scale * np.exp(-1.7 * share ** 0.65)
+    np.testing.assert_allclose(p.dark(30, gain, 30.0, picture), expected, rtol=1e-5)
+
+
+def test_light_does_not_change_the_dark_of_a_covered_camera_or_the_offset():
+    p = make_profile(**LIGHT)
+    covered = np.full(SHAPE, 1500, np.uint16)       # below the black level
+    np.testing.assert_allclose(p.dark(30, 300, 30.0, covered), p.dark(30, 300, 30.0), rtol=1e-6)
+    np.testing.assert_allclose(p.dark(0, 300, 30.0, np.full(SHAPE, 60000, np.uint16)), p.offset_high, rtol=1e-6)
+
+
+def test_light_comes_from_the_same_colour_and_not_from_the_hot_pixel_itself():
+    p = make_profile(**LIGHT)
+    p.offset_high[:] = 2000
+    picture = np.full(SHAPE, 20000, np.uint16)
+    picture[1::2, 1::2] = 5000
+    even = p.dark(30, 300, 30.0, picture)
+    picture[2, 4] = 65535
+    np.testing.assert_array_equal(p.dark(30, 300, 30.0, picture), even)
+    np.testing.assert_allclose(even[1::2, 1::2], p.dark(30, 300, 30.0, np.full(SHAPE, 5000, np.uint16))[1::2, 1::2], rtol=1e-6)
+
+
+@pytest.mark.parametrize('dtype', (np.uint8, np.uint32, '>u2', np.float64))
+def test_light_works_for_every_type_of_picture(dtype):
+    p = make_profile(**LIGHT)
+    p.offset_high[:] = 100
+    dark = p.dark(30, 300, 30.0, np.full(SHAPE, 250, dtype))
+    assert dark.dtype == np.float32
+    np.testing.assert_allclose(dark, p.dark(30, 300, 30.0, np.full(SHAPE, 250, np.uint16)), rtol=1e-6)
+    assert np.all(dark < p.dark(30, 300, 30.0))
+
+
+def test_light_values_survive_the_file_and_are_optional():
+    for changes in ({}, LIGHT):
+        p = make_profile(**changes)
+        buf = io.BytesIO()
+        p.write(buf)
+        buf.seek(0)
+        assert ('LIGHTAMT' in fits.getheader(io.BytesIO(buf.getvalue()))) == bool(changes)
+        assert SensorProfile.read(buf).info == p.info
+
+
+def test_new_profile_keeps_the_light_values_of_an_older_one():
+    old, new = make_profile(**LIGHT), make_profile()
+    new.merge_flags(old)
+    assert (new.info.light_loss, new.info.light_power) == (1.7, 0.65)
+    measured = make_profile(light_loss=2.0, light_power=0.5)
+    measured.merge_flags(old)
+    assert measured.info.light_loss == 2.0
