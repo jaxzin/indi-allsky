@@ -32,6 +32,7 @@ Defined in [`indi_allsky/flask/models.py`](https://github.com/aaronwmorris/indi-
 | `IndiAllSkyDbLongTermKeogramTable` | `longtermkeogram` | Multi-night and multi-month aggregated keograms. |
 | `IndiAllSkyDbBadPixelMapTable` | `badpixelmap` | Calibration maps for defective sensor pixels. |
 | `IndiAllSkyDbDarkFrameTable` | `darkframe` | Master dark frame calibration libraries categorized by exposure, gain, and temperature. |
+| `IndiAllSkyDbSensorProfileTable` | `sensorprofile` | Sensor profiles, from which darks for any exposure, gain, and temperature are calculated. |
 | `IndiAllSkyDbTaskQueueTable` | `taskqueue` | IPC queue managing asynchronous tasks dispatched between web processes and the capture daemon. |
 | `IndiAllSkyDbNotificationTable` | `notification` | User-facing system notifications and error alerts. |
 | `IndiAllSkyDbStateTable` | `state` | Key-value store for live daemon operational state and metrics. |

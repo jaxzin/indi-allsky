@@ -6,7 +6,9 @@ import ctypes
 import queue
 import tempfile
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from multiprocessing import Array, Queue
 from unittest.mock import MagicMock, patch
 
@@ -34,7 +36,13 @@ from indi_allsky.flask.models import (
     IndiAllSkyDbCameraTable,
     IndiAllSkyDbDarkFrameTable,
     IndiAllSkyDbBadPixelMapTable,
+    IndiAllSkyDbImageTable,
+    IndiAllSkyDbSensorProfileTable,
 )
+from indi_allsky.flask.miscDb import miscDb
+from indi_allsky.sensor_profile import DQ_UNSTABLE, SensorProfile
+
+from tests.core.test_sensor_profile_fit import Sensor
 
 
 @pytest.fixture
@@ -1434,3 +1442,144 @@ def test_flush_success(app, db, darks_instance, tmp_path):
         # Database rows removed
         assert IndiAllSkyDbBadPixelMapTable.query.filter_by(camera_id=cam.id).count() == 0
         assert IndiAllSkyDbDarkFrameTable.query.filter_by(camera_id=cam.id).count() == 0
+
+
+class ProfileCamera:
+    """Hands out darks of a simulated sensor whose read noise falls at gain 180."""
+
+    def __init__(self, darks, temperature=29.0):
+        self.sensor = Sensor()
+        self.temperature = temperature
+        self.shots = []
+        self.bad = 0
+        darks.shoot = self.shoot
+        darks._wait_for_image = self.receive
+        darks.getCcdTemperature = lambda: self.temperature
+
+    def shoot(self, exposure, gain, binning, sync=True, timeout=None):
+        self.shots.append((exposure, gain))
+
+    def receive(self, exposure):
+        if self.bad:
+            self.bad -= 1
+            raise BadImage('test')
+        exposure, gain = self.shots[-1]
+        data = self.sensor.frames(exposure, gain, [29.0]).frames[0].astype(float)
+        if gain < 180:
+            data += self.sensor.rng.normal(0, 80, data.shape)
+        hdu = fits.PrimaryHDU(np.clip(data, 0, 65535).astype(np.uint16))
+        hdu.header['INSTRUME'] = 'Test Camera'
+        hdu.header['OFFSET'] = 10
+        hdu.header['SITELAT'] = 12.5
+        return fits.HDUList([hdu])
+
+
+@pytest.fixture
+def profile_darks(app, db, darks_instance, tmp_path):
+    with app.app_context(), patch.dict(app.config, {'INDI_ALLSKY_IMAGE_FOLDER': str(tmp_path)}), \
+            patch('indi_allsky.darks.app', app):
+        cam = IndiAllSkyDbCameraTable(name='ProfileCamera')
+        db.session.add(cam)
+        db.session.commit()
+
+        darks = darks_instance
+        darks.image_dir = tmp_path
+        darks.darks_dir = tmp_path / 'darks'
+        darks.darks_dir.mkdir(exist_ok=True)
+        darks.camera_id = cam.id
+        darks.config['CCD_EXPOSURE_MAX'] = 60.0
+        darks._miscDb = miscDb(darks.config)
+        darks._wait_for_cooler = None
+        darks._expUtils = SimpleNamespace(
+            GAIN_MAX_NIGHT=300.0, GAIN_MAX_MOONMODE=200.0, GAIN_MAX_DAY=0.0, BINNING_NIGHT=1, BINNING_CURRENT=1)
+        for name in ('_initialize', '_pre_run_tasks', '_configure_target_profile', '_pre_shoot_reconfigure',
+                     '_startSensorWorker', '_cleanup_capture'):
+            setattr(darks, name, MagicMock())
+        yield darks
+
+
+def test_profile_command_captures_fits_and_stores(profile_darks):
+    darks = profile_darks
+    stale = darks.darks_dir / '.profile-old'
+    stale.mkdir()
+    camera = ProfileCamera(darks)
+    camera.bad = 2      # retaken
+
+    darks.profile()
+
+    darks._cleanup_capture.assert_called_once()
+    assert camera.shots.count((30.0, 300.0)) == 56
+    assert camera.shots.count((60.0, 179.0)) == 3
+
+    entry = IndiAllSkyDbSensorProfileTable.query.filter_by(camera_id=darks.camera_id).one()
+    assert entry.filename.startswith('darks/profile_ccd') and '_16bit_bin1_' in entry.filename
+    stored = SensorProfile.read(entry.getFilesystemPath())
+    assert stored.info.switch_gain == 180 and stored.info.camera == 'Test Camera' and stored.info.offset == 10
+    assert (entry.height, entry.width) == stored.dq.shape
+
+    mask_p = darks.image_dir / entry.mask_filename
+    np.testing.assert_array_equal(fits.getdata(mask_p), stored.mask)
+    assert b'SITELAT' not in mask_p.read_bytes() + entry.getFilesystemPath().read_bytes()
+    # nothing but the two files is left
+    assert len(list(darks.darks_dir.iterdir())) == 2
+
+    # a second run keeps what the first one found
+    stored.dq[5, 5] |= DQ_UNSTABLE
+    stored.reliability[5, 5] = 0.5
+    stored.write(entry.getFilesystemPath())
+    with patch('indi_allsky.darks.datetime') as later:
+        later.now.return_value = datetime.now() + timedelta(seconds=5)
+        darks.profile()
+    newest = IndiAllSkyDbSensorProfileTable.query.filter_by(camera_id=darks.camera_id)\
+        .order_by(IndiAllSkyDbSensorProfileTable.createDate.desc()).first()
+    assert newest.id != entry.id
+    assert SensorProfile.read(newest.getFilesystemPath()).mask[5, 5]
+
+    # flush removes both files of both runs
+    darks.flush_camera_id = darks.camera_id
+    with patch('time.sleep'):
+        darks.flush()
+    assert not list(darks.darks_dir.iterdir())
+    assert IndiAllSkyDbSensorProfileTable.query.filter_by(camera_id=darks.camera_id).count() == 0
+
+
+def test_profile_command_refuses_and_leaves_nothing_behind(profile_darks):
+    darks = profile_darks
+
+    camera = ProfileCamera(darks, temperature=NO_CAMERA_TEMPERATURE)
+    with pytest.raises(RuntimeError, match='reports its temperature'):
+        darks.profile()
+
+    camera = ProfileCamera(darks)
+    camera.bad = 99
+    with pytest.raises(RuntimeError, match='no usable image'):
+        darks.profile()
+
+    ProfileCamera(darks)
+    with patch('indi_allsky.darks.shutil.disk_usage', return_value=SimpleNamespace(free=1000)):
+        with pytest.raises(RuntimeError, match='Not enough free space'):
+            darks.profile()
+
+    ProfileCamera(darks)
+    with patch.object(darks._miscDb, 'addSensorProfile', side_effect=RuntimeError('database')):
+        with pytest.raises(RuntimeError, match='database'):
+            darks.profile()
+
+    darks._expUtils.GAIN_MAX_NIGHT = darks._expUtils.GAIN_MAX_MOONMODE = 0.0
+    camera = ProfileCamera(darks)
+    with pytest.raises(ValueError, match='lowest the camera has'):
+        darks.profile()
+    assert not camera.shots
+
+    assert not list(darks.darks_dir.iterdir())
+    assert IndiAllSkyDbSensorProfileTable.query.filter_by(camera_id=darks.camera_id).count() == 0
+
+
+def test_profile_uses_recent_dark_night_images(profile_darks, db):
+    darks = profile_darks
+    for n, (night, moon, calibrated, adu) in enumerate([(1, 0, 1, 90), (1, 0, 0, 91), (1, 1, 1, 92), (0, 0, 1, 93)]):
+        db.session.add(IndiAllSkyDbImageTable(
+            filename='sky{0:d}_{1:d}.jpg'.format(darks.camera_id, n), camera_id=darks.camera_id, dayDate=datetime.now().date(),
+            exposure=60, gain=300, adu=adu, night=bool(night), moonmode=bool(moon), calibrated=bool(calibrated), binmode=1))
+    db.session.commit()
+    assert [tuple(r) for r in darks._recent_night_images()] == [(60, 300, 90)]
