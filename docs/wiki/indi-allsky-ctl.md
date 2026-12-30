@@ -111,7 +111,7 @@ sudo indi-allsky-ctl darks tempsigmaclip
 # or
 sudo indi-allsky-ctl darks tempaverage
 
-# Sensor profile, to calculate darks for all settings from one short run:
+# Sensor profile, to make synthetic darks for all settings from one short run:
 sudo indi-allsky-ctl darks profile
 
 # Aliases:

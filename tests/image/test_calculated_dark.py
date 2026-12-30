@@ -1,4 +1,4 @@
-"""Darks calculated from a sensor profile while a picture is processed."""
+"""Synthetic darks from a sensor profile while a picture is processed."""
 
 import os
 from datetime import datetime
@@ -254,7 +254,7 @@ def test_picture_taken_differently_is_left_to_the_dark_library(library, change, 
     library.profile()
     with pytest.raises(CalibrationNotFound):
         _calibrate(_picture(library, **change))
-    assert 'Cannot calculate a dark' in caplog.text
+    assert 'Cannot make a synthetic dark' in caplog.text
 
 
 def test_refused_picture_still_gets_the_dark_it_gets_today(library):

@@ -17,8 +17,8 @@ from astropy.io import fits
 BOLTZMANN_EV = 8.617333e-5
 KELVIN = 273.15
 
-DQ_MISSED = 4       # the calculated dark misses the real one
-DQ_HOT = 16         # hot but steady, so the calculated dark corrects it
+DQ_MISSED = 4       # the synthetic dark misses the real one
+DQ_HOT = 16         # hot but steady, so the synthetic dark corrects it
 DQ_UNSTABLE = 32    # jumps between levels
 DQ_FULL = 256       # fills up
 DQ_MASKED = DQ_MISSED | DQ_UNSTABLE | DQ_FULL
@@ -39,7 +39,7 @@ LAYERS = {
     'DQ': None,
 }
 
-DARK_LAYERS = ('OFFSET_LOW', 'OFFSET_HIGH', 'DARKRATE')   # all that calculating a dark needs
+DARK_LAYERS = ('OFFSET_LOW', 'OFFSET_HIGH', 'DARKRATE')   # all that a synthetic dark needs
 
 FORMAT_VERSION = 1
 

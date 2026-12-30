@@ -476,7 +476,7 @@ class IndiAllSkyDbDarkFrameTable(IndiAllSkyDbFileBase):
 
 
 class IndiAllSkyDbSensorProfileTable(IndiAllSkyDbFileBase):
-    """Files from which a dark can be calculated for any exposure, gain and temperature"""
+    """Files from which a synthetic dark can be made for any exposure, gain and temperature"""
     __tablename__ = 'sensorprofile'
 
     id = db.Column(db.Integer, primary_key=True)

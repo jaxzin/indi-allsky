@@ -1,4 +1,4 @@
-"""Sensor file: the calculated dark, the refusals, the mask and the FITS round trip."""
+"""Sensor file: the synthetic dark, the refusals, the mask and the FITS round trip."""
 
 import io
 

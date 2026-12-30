@@ -1397,7 +1397,7 @@ class ImageProcessor(object):
     def _dark_from_profile(self, i_ref, origin):
         """Return a dark for exactly the settings of a picture, and if it was calculated.
 
-        A real dark comes first. The dark is None if there is no such dark and none can be calculated.
+        A real dark comes first. The dark is None if there is no such dark and no synthetic one can be made.
         """
         data = i_ref.hdulist[0].data
         header = i_ref.hdulist[0].header
@@ -1407,7 +1407,7 @@ class ImageProcessor(object):
         if temperature is None:
             temperature = usable_temperature(self.sensors_temp_av[constants.SENSOR_TEMP_CCD_TEMP])
         if temperature is None:
-            logger.warning('Cannot calculate a dark: the camera temperature is unknown')
+            logger.warning('Cannot make a synthetic dark: the camera temperature is unknown')
             return None, False
 
         real_dark = IndiAllSkyDbDarkFrameTable.query\
@@ -1433,30 +1433,30 @@ class ImageProcessor(object):
             .order_by(IndiAllSkyDbSensorProfileTable.createDate.desc(), IndiAllSkyDbSensorProfileTable.id.desc())\
             .first()
         if entry is None:
-            logger.warning('Cannot calculate a dark: no sensor profile, run darks.py profile first')
+            logger.warning('Cannot make a synthetic dark: no sensor profile, run darks.py profile first')
             return None, False
 
         path = entry.getFilesystemPath()
         try:
             profile = self._read_sensor_profile(path)
         except (OSError, KeyError, TypeError, ValueError) as e:
-            logger.error('Cannot calculate a dark: %s: %s', path, str(e))
+            logger.error('Cannot make a synthetic dark: %s: %s', path, str(e))
             return None, False
 
         reason = profile.mismatch(shape=data.shape, **camera_settings(header, i_ref.image_bitpix, i_ref.binning))
         if reason is None and not origins_compatible(origin, frame_origin(entry)):
             reason = 'other sensor position'
         if reason is not None:
-            logger.warning('Cannot calculate a dark: %s: %s', path, reason)
+            logger.warning('Cannot make a synthetic dark: %s: %s', path, reason)
             return None, False
 
         try:
             dark = profile.dark(i_ref.exposure, i_ref.gain, temperature, picture=data)
         except ValueError as e:
-            logger.warning('Cannot calculate a dark: %s', str(e))
+            logger.warning('Cannot make a synthetic dark: %s', str(e))
             return None, False
 
-        logger.info('Calculated dark: %0.6fs gain %0.3f %0.1fc from %s', i_ref.exposure, i_ref.gain, temperature, path)
+        logger.info('Synthetic dark: %0.6fs gain %0.3f %0.1fc from %s', i_ref.exposure, i_ref.gain, temperature, path)
         if data.dtype.kind == 'u':
             numpy.rint(dark, out=dark)
             numpy.clip(dark, 0, numpy.iinfo(data.dtype).max, out=dark)
