@@ -34,7 +34,8 @@ function builder(delay, mode = 'single', delayMode = 'fixed') {
         return field;
     }
     const context = vm.createContext({
-        $, currentDarkPlan: {groups: [], temperature_set_count: 4},
+        $, darkTemperatureUnit: {scale: 1, zero: 0, name: '°C'},
+        currentDarkPlan: {groups: [], temperature_set_count: 4},
         parseDarkNumberList: text => text.split(',').map(Number),
         darkFormatDuration: seconds => String(seconds),
         darkFormatBytes: bytes => String(bytes),
@@ -50,7 +51,8 @@ function builder(delay, mode = 'single', delayMode = 'fixed') {
             return {task_id: 1};
         },
     });
-    for (const name of ['darkExposureDelayValue', 'updateDarkExposureDelayControls',
+    for (const name of ['darkSpanNumber', 'darkSpan', 'darkSpanFromField', 'darkDegreesNumber', 'darkDegreesFromField',
+        'darkExposureDelayValue', 'updateDarkExposureDelayControls',
         'darkPlanValidationFailure', 'resolveDarkPreparedPlanCustomization',
         'darkGroupDimensions', 'updateDarkPlanSummary', 'refreshDarkPlan', 'startDarkCalibration']) {
         const source = template.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`));
