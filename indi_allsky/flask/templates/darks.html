@@ -51,7 +51,6 @@
 .dark-map-content { display: flex; flex-direction: column; gap: 0.5rem; }
 .dark-map-title { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; }
 .dark-map-title h4 { font-weight: 700; }
-.dark-map-title span { white-space: nowrap; opacity: 0.6; }
 .dark-map-range { position: relative; height: 10px; margin-top: 0.375rem; }
 .dark-map-range [data-map="range"] { position: absolute; inset: 3px 0; border-radius: 2px; }
 .dark-map-mark {
@@ -125,7 +124,7 @@
     cursor: pointer;
 }
 .dark-map-switches input { flex: none; }
-.dark-map-area { position: relative; display: flex; align-items: stretch; height: clamp(200px, calc(100dvh - 20rem), 440px); }
+.dark-map-area { position: relative; display: flex; align-items: stretch; height: clamp(180px, calc(100dvh - 22rem), 440px); }
 .dark-map-gains { position: relative; flex: none; width: var(--dark-map-left, 32px); font-size: 12px; }
 .dark-map-gains span { position: absolute; left: 0; line-height: 1; opacity: 0.7; transform: translateY(-50%); }
 .dark-map-grid {
@@ -209,15 +208,75 @@
 .dark-map-exposures span { position: absolute; opacity: 0.7; transform: translateX(-50%); }
 .dark-map-line { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 13px; }
 .dark-map-line span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dark-map-view { position: relative; }
+.dark-map-view > .dark-map-title { min-height: 44px; align-items: center; }
+.dark-map-title button { flex: none; min-height: 44px; margin-right: -0.5rem; }
+.dark-map-chevron { transition: transform 0.45s ease; }
+[aria-expanded="true"] > .dark-map-chevron { transform: rotate(180deg); }
+.dark-map-preview { display: flex; align-items: center; gap: 0.875rem; padding-bottom: 0.25rem; }
+.dark-map-preview strong { display: block; font-size: 16px; }
+.dark-map-preview p { font-size: 14px; }
+.dark-map-short { display: none; }
+.dark-map-tile {
+    --dark-map-line: 2px;
+    --dark-map-bar: 20%;
+    position: relative;
+    flex: none;
+    width: 96px;
+    height: 68px;
+}
+.dark-map-tile .dark-map-bar { border-radius: 8px 8px 0 0; }
+.dark-map-tile .dark-map-body { border-radius: 8px; }
+.dark-map-tile.dark-map-face--bar .dark-map-body { border-radius: 0 0 8px 8px; }
+.dark-map-tile .dark-map-number { inset: 10% 0 0; font-size: 26px; }
+.dark-map-notes { display: flex; flex-direction: column; gap: 0.5rem; }
+.dark-map--moving { overflow: hidden; }
+.dark-map--moving .dark-map-preview { position: absolute; right: 0; left: 0; }
+.dark-map--moving [data-map="tile"],
+.dark-map--moving .dark-map-target { visibility: hidden; }
+.dark-map--moving .dark-map-grid { transform-origin: 0 0; will-change: transform; }
+.dark-map-flyer { position: absolute; z-index: 3; }
+@container (max-width: 419px) {
+    .dark-map-title h4 { font-size: 15px; line-height: 1.3; }
+    .dark-map-switches label { flex-direction: column; justify-content: flex-start; text-align: center; }
+    [aria-expanded="true"] [data-map="more-text"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@container (max-width: 419px) {
+    .dark-map-line span { min-height: 2lh; white-space: normal; }
+}
 @container (min-width: 560px) {
     .dark-map-switches label { font-size: 14px; }
 }
-@media (min-width: 560px) and (max-height: 520px) {
-    .dark-map-content { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1.25rem; align-items: center; }
-    .dark-map-area { height: clamp(140px, calc(100dvh - 10rem), 440px); }
+@container (min-width: 700px) {
+    .dark-map-content { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 0.5rem 1.75rem; }
+    .dark-map-main { grid-row: 1 / 3; grid-column: 2; }
+    .dark-map-switches { flex-direction: column; gap: 0; }
+    .dark-map-switches label { min-height: 36px; }
+    .dark-map-area { height: clamp(200px, calc(100dvh - 21rem), 520px); }
+}
+@media (max-height: 420px) {
+    [aria-expanded="false"] { z-index: 1; }
+    .dark-map-title:has([aria-expanded="false"]) h4 { visibility: hidden; }
+    .dark-map-preview { margin-top: -3.25rem; padding: 0 9rem 0 0; }
+    .dark-map--moving .dark-map-preview { margin-top: 0; }
+    .dark-map-preview .dark-map-short { display: inline; }
+    .dark-map-tile { width: 88px; height: 60px; }
+    .dark-map-preview strong { font-size: 14px; }
+    .dark-map-preview p { font-size: 13px; }
+}
+@media (max-height: 620px) {
+    @container (min-width: 430px) {
+        .dark-map-content { display: grid; grid-template-columns: minmax(13rem, 2fr) minmax(0, 4fr); grid-template-rows: auto 1fr; gap: 0.5rem 1.25rem; }
+        .dark-map-main { grid-row: 1 / 3; grid-column: 2; }
+        .dark-map-switches { flex-direction: column; gap: 0; }
+        .dark-map-switches label { min-height: 32px; font-size: 13px; }
+        .dark-map-area { height: clamp(130px, calc(100dvh - 13rem), 440px); }
+        .dark-map-details { max-height: calc(100% - 8px); }
+    }
 }
 @media (prefers-reduced-motion: reduce) {
     .dark-map-face,
+    .dark-map-chevron,
     .dark-map-track { transition: none; }
 }
 
@@ -2999,12 +3058,17 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
             <section id="dark-map" class="dark-library-card tw:card tw:bg-base-200 tw:border tw:border-base-300 tw:rounded-[var(--radius-box)] tw:shadow-sm tw:mb-4" aria-label="Map of the dark library">
                 <div class="dark-map-layout">
                     <p data-map="status" class="tw:text-sm tw:text-base-content/60" role="status">Loading the map…</p>
-                    <div data-map="content" class="dark-map-content" hidden>
-                        <div class="dark-map-side">
-                            <div class="dark-map-title">
-                                <h4 data-map="title"></h4>
-                                <span data-map="fahrenheit"></span>
-                            </div>
+                    <div data-map="view" class="dark-map-view" hidden>
+                        <div class="dark-map-title">
+                            <h4 data-map="title"></h4>
+                            <button data-map="more" type="button" class="tw:btn tw:btn-sm tw:btn-ghost" aria-expanded="false" aria-controls="dark-map-content"><span data-map="more-text">More details</span><i class="dark-map-chevron tw:icon-[lucide--chevron-down] tw:w-4 tw:h-4" aria-hidden="true"></i></button>
+                        </div>
+                        <div data-map="preview" class="dark-map-preview">
+                            <span data-map="tile" class="dark-map-tile" aria-hidden="true"><span class="dark-map-bar"></span><span class="dark-map-body"></span><span class="dark-map-number"></span></span>
+                            <div data-map="preview-text"></div>
+                        </div>
+                    <div data-map="content" id="dark-map-content" class="dark-map-content" hidden>
+                        <div data-map="side" class="dark-map-side">
                             <div class="dark-map-range" aria-hidden="true">
                                 <span data-map="range"></span>
                                 <span data-map="range-start" class="dark-map-mark"></span>
@@ -3018,13 +3082,13 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
                                 <input data-map="temperature" type="range" step="0.1" aria-label="Sensor temperature">
                             </div>
                             <div class="dark-map-now"><span data-map="now"></span></div>
-                        </div>
-                        <div class="dark-map-main">
                             <div class="dark-map-switches">
                                 <label><input type="checkbox" data-map="fine" class="tw:toggle tw:toggle-primary tw:toggle-xs"><span>Show finer grid</span></label>
                                 <label><input type="checkbox" data-map="filter" class="tw:toggle tw:toggle-primary tw:toggle-xs"><span>Filter by frequency</span></label>
                                 <label><input type="checkbox" data-map="synthetic" class="tw:toggle tw:toggle-primary tw:toggle-xs"><span>{{ 'Show' if dark_profile.enabled else 'Preview' }} synthetic darks</span></label>
                             </div>
+                        </div>
+                        <div class="dark-map-main">
                             <div data-map="area" class="dark-map-area tw:mt-1">
                                 <div data-map="gains" class="dark-map-gains" aria-hidden="true"></div>
                                 <div data-map="grid" class="dark-map-grid" tabindex="0" role="application" aria-label="Gain and exposure. Use the arrow keys to move between cells and Enter for details.">
@@ -3038,10 +3102,10 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
                                     <div data-map="details-text" class="dark-map-details-text" tabindex="0"></div>
                                 </div>
                             </div>
-                            <div class="dark-map-exposures" aria-hidden="true"><strong>Gain</strong><div data-map="exposures"></div></div>
-                            <div class="dark-map-line"><span data-map="line" aria-live="polite"></span><strong>Seconds</strong></div>
+                            <div data-map="labels" class="dark-map-exposures" aria-hidden="true"><strong>Gain</strong><div data-map="exposures"></div></div>
+                            <div data-map="line-row" class="dark-map-line"><span data-map="line" aria-live="polite"></span><strong>Seconds</strong></div>
                         </div>
-                    </div>
+                        <div data-map="notes" class="dark-map-notes">
                     <p class="dark-map-setting tw:text-sm">
                         {%- if dark_profile.enabled and dark_profile.latest and dark_profile.latest.exists -%}
                         Synthetic darks are <strong>on</strong> for this camera.
@@ -3057,6 +3121,9 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
                         <span data-map="synthetic-note">A blue bar means that a synthetic dark is needed, because no real dark is within 1°C. Select a cell to see how it is made.</span>
                         The more pictures of the last 30 days used a cell or a temperature, the more solid it is. The outline marks the latest settings.
                     </p>
+                        </div>
+                    </div>
+                    </div>
                 </div>
             </section>
 

@@ -115,6 +115,7 @@ const stored = {};
 globalThis.localStorage = {getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }};
 const root = new Element();
 const part = name => root.querySelector('[data-map="' + name + '"]');
+part('tile').children = [new Element(), new Element(), new Element()];
 const change = (name, checked) => { part(name).checked = checked; part(name).listeners.change(); };
 const places = map => map.cells.flat().map((face, index) => [
     part('cells').children[index].style, face.children[2].style, face.children[2].textContent,
@@ -174,6 +175,22 @@ def test_grey_and_colored_cells_share_one_grid_without_the_filter():
     template = SCRIPT.parents[2].joinpath('templates/darks.html').read_text(encoding='utf-8')
     rules = re.findall(r'\n\.dark-map-(?:grid|cells)[^{]*\{([^}]*)\}', template)
     assert rules and not [rule for rule in rules if 'gradient' in rule or 'url(' in rule or 'background-size' in rule]
+
+
+def test_page_opens_on_the_cell_in_use_which_looks_like_its_cell_in_the_map():
+    show = """(() => {
+        const map = new DarkMap(root, data);
+        const look = face => [face.classes.has('dark-map-face--bar'), face.children[1].style.backgroundColor,
+            face.children[2].textContent];
+        const views = [part('preview').hidden, part('content').hidden, part('more').hidden];
+        return [views, map.current && [look(part('tile')), look(map.cells[map.current[0]][map.current[1]])]];
+    })()"""
+    views, (tile, cell) = run(show, PAGE, data=DATA)
+    assert views == [False, True, False]
+    assert tile == cell
+    # without a picture there is nothing to preview
+    views, looks = run(show, PAGE, data={**DATA, 'latest': None})
+    assert views == [True, False, True] and looks is None
 
 
 def test_switches_start_as_expected_and_the_grid_choice_is_remembered():

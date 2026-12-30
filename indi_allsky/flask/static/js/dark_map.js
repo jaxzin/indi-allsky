@@ -130,8 +130,12 @@ class DarkMap {
         this.low = Math.floor(Math.min(...temperatures) - 1);
         this.high = Math.ceil(Math.max(...temperatures) + 1);
         this.temperature = data.latest ? data.latest.temperature : temperatures[0];
+        this.expanded = !data.latest;    // without a picture there is nothing to preview
+        this.part('more').hidden = this.expanded;
         this.connect();
+        this.part('content').hidden = false;
         this.layout();
+        this.settle();
     }
 
     remembered() {
@@ -188,6 +192,7 @@ class DarkMap {
                 }
             });
         }
+        this.part('more').addEventListener('click', () => this.toggle());
         this.part('close').addEventListener('click', () => {
             this.open = false;
             this.draw();
@@ -230,9 +235,136 @@ class DarkMap {
         const area = this.part('area');
         new ResizeObserver(() => {
             // Hidden while another section of the page is shown.
-            if (area.clientWidth && (area.clientWidth - DARK_MAP_LABELS !== this.width || area.clientHeight !== this.height
+            if (!this.moves && area.clientWidth && (area.clientWidth - DARK_MAP_LABELS !== this.width || area.clientHeight !== this.height
                 || window.devicePixelRatio !== this.ratio)) this.layout();
         }).observe(area);
+    }
+
+    // The closed view shows the cell of the latest picture. It looks like its cell in the map.
+    drawPreview() {
+        const latest = this.data.latest;
+        if (!latest || !this.current) return;
+        const cell = this.grid.rows[this.current[0]][this.current[1]];
+        const profile = this.data.synthetic.enabled ? this.profile : null;
+        const choice = darkMapChoice(cell, latest.temperature, profile);
+        const tile = this.part('tile');
+        tile.classList.toggle('dark-map-face--bar', Boolean(choice.recipe));
+        tile.children[1].style.backgroundColor = choice.closest ? darkMapColor(Math.abs(choice.difference)) : DARK_MAP_GREY;
+        tile.children[2].textContent = choice.closest ? darkMapSigned(choice.difference) : '';
+        const text = this.part('preview-text');
+        text.replaceChildren();
+        const heading = this.make(text, 'strong');
+        this.make(heading, 'span', 'dark-map-short', latest.recent ? 'In use now: ' : 'Last used: ');
+        this.make(heading, 'span', '', this.setting(latest.exposure, latest.gain));
+        const closest = choice.closest && 'Closest real dark: ' + this.apart(choice.difference);
+        const lines = choice.recipe ? ['Synthetic dark', closest || 'No real dark here']
+            : choice.closest ? [profile ? 'Real dark' : 'Dark in the library', this.apart(choice.difference)] : ['No dark in the library'];
+        lines[0] += ' at ' + darkMapDegrees(latest.temperature);
+        if (!choice.closest && !choice.recipe) lines[0] = 'No dark in the library';
+        lines.forEach(line => this.make(text, 'p', '', line[0].toUpperCase() + line.slice(1)));
+    }
+
+    // Show one of the two views, without movement.
+    settle() {
+        for (const move of this.moves || []) move.cancel();
+        this.moves = null;
+        if (this.flyer) this.flyer.remove();
+        this.flyer = null;
+        for (const face of (this.cells || []).flat()) face.classList.toggle('dark-map-target', false);
+        this.part('view').classList.toggle('dark-map--moving', false);
+        this.part('preview').hidden = this.expanded;
+        this.part('content').hidden = !this.expanded;
+        this.label();
+        this.draw();
+    }
+
+    // Between the views, the cell in use moves to its place while the map around it shrinks to its size.
+    toggle() {
+        this.expanded = !this.expanded;
+        if (this.moves) {
+            for (const move of this.moves) move.reverse();
+            this.label();
+            return;
+        }
+        const view = this.part('view');
+        const preview = this.part('preview');
+        const content = this.part('content');
+        if (!this.expanded) {
+            // The closed view is about now, so the map goes back there first.
+            this.temperature = Number(this.part('temperature').value = this.data.latest.temperature);
+            this.selected = null;
+            this.open = false;
+        }
+        const card = this.root.getBoundingClientRect();
+        preview.hidden = false;
+        content.hidden = true;
+        const small = view.offsetHeight;
+        const from = this.part('tile').getBoundingClientRect();
+        const start = view.getBoundingClientRect();
+        content.hidden = false;
+        preview.hidden = true;
+        this.label();
+        this.layout();
+        const large = view.offsetHeight;
+        const face = this.cells[this.current[0]][this.current[1]];
+        const to = face.getBoundingClientRect();
+        const top = view.getBoundingClientRect();
+        const grid = this.part('grid');
+        const place = grid.getBoundingClientRect();
+        if (this.expanded) this.reveal(card, large - small);
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            this.settle();
+            return;
+        }
+
+        preview.hidden = false;
+        preview.style.top = (from.top - start.top - (preview.offsetHeight - from.height) / 2) + 'px';
+        view.classList.toggle('dark-map--moving', true);
+        face.classList.toggle('dark-map-target', true);
+        const flyer = this.flyer = this.part('tile').cloneNode(true);
+        flyer.removeAttribute('data-map');
+        flyer.classList.toggle('dark-map-flyer', true);
+        view.appendChild(flyer);
+        const timing = {duration: 450, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'both'};
+        const at = (box, base, opacity) => ({
+            left: (box.left - base.left) + 'px', top: (box.top - base.top) + 'px',
+            width: box.width + 'px', height: box.height + 'px', opacity,
+        });
+        const [wide, tall] = [from.width / to.width, from.height / to.height];
+        const x = from.left - start.left - (place.left - top.left) - (to.left - place.left) * wide;
+        const y = from.top - start.top - (place.top - top.top) - (to.top - place.top) * tall;
+        const appear = [{opacity: 0}, {opacity: 0, offset: 0.4}, {opacity: 1}];
+        this.moves = [
+            view.animate([{height: small + 'px'}, {height: large + 'px'}], timing),
+            flyer.animate([at(from, start, 1), at(to, top, Number(face.style.opacity))], timing),
+            flyer.children[2].animate([{fontSize: '26px', opacity: 1}, {fontSize: '12px', opacity: this.fine ? 0 : 1}], timing),
+            grid.animate([
+                {transform: `translate(${x}px, ${y}px) scale(${wide}, ${tall})`, opacity: 0},
+                {transform: 'none', opacity: 1},
+            ], timing),
+            this.part('preview-text').animate([{opacity: 1}, {opacity: 0, offset: 0.4}, {opacity: 0}], timing),
+            ...['side', 'gains', 'labels', 'line-row', 'notes'].map(name => this.part(name).animate(appear, timing)),
+        ];
+        if (!this.expanded) for (const move of this.moves) move.reverse();
+        Promise.all(this.moves.map(move => move.finished)).then(() => this.settle(), () => {});
+    }
+
+    // When the open map does not fit below its place on the page, bring its top to the top of the page.
+    reveal(card, growth) {
+        let scroller = this.root.parentElement;
+        while (scroller && !(/auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+        const box = scroller && scroller !== document.body && scroller !== document.documentElement
+            ? scroller.getBoundingClientRect() : {top: 0, bottom: window.innerHeight};
+        const below = card.bottom + growth + 8 - Math.min(box.bottom, window.innerHeight);
+        const above = card.top - box.top - 8;
+        const smooth = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+        if (below > 0 && above > 0) (scroller || window).scrollBy({top: above, behavior: smooth});
+    }
+
+    label() {
+        this.part('more').setAttribute('aria-expanded', String(this.expanded));
+        this.part('more-text').textContent = this.expanded ? 'Less details' : 'More details';
+        this.drawSlider();
     }
 
     select(row, column) {
@@ -327,6 +459,7 @@ class DarkMap {
         };
         labels('gains', grid.gains, this.height / 18, (style, share) => { style.top = (100 - share) / 100 * this.tall * grid.gains.length + 'px'; });
         labels('exposures', grid.exposures, this.width / 34, (style, share) => { style.left = share + '%'; });
+        this.drawPreview();
         this.draw();
     }
 
@@ -359,9 +492,9 @@ class DarkMap {
     drawSlider() {
         const temperature = this.temperature;
         const near = this.data.darks.filter(dark => Math.abs(dark[2] - temperature) <= 5).length;
-        this.part('title').textContent = near + ' of ' + darkMapCount(this.data.darks.length, 'dark')
+        const latest = this.data.latest;
+        this.part('title').textContent = !this.expanded ? (latest.recent ? 'In use now' : 'Last used') : near + ' of ' + darkMapCount(this.data.darks.length, 'dark')
             + ' within 5° of ' + darkMapDegrees(temperature);
-        this.part('fahrenheit').textContent = (temperature * 1.8 + 32).toFixed(1).replace('-', '\u2212') + '\u00a0°F';
         this.part('temperature').setAttribute('aria-valuetext', darkMapDegrees(temperature));
 
         const reach = this.synthetic ? 1 : 5;
@@ -387,7 +520,6 @@ class DarkMap {
         this.part('track').style.maskImage = this.part('track').style.webkitMaskImage = mask;
         this.part('track-full').style.opacity = this.filter ? '0' : '1';
 
-        const latest = this.data.latest;
         this.part('ghost').hidden = this.part('now').hidden = !latest;
         if (latest) {
             this.part('ghost').style.left = this.part('now').style.left = this.position(latest.temperature);
@@ -457,7 +589,7 @@ class DarkMap {
         }
         this.make(text, 'p', '', (this.data.synthetic.enabled ? 'Uses' : 'Would use') + ' a synthetic dark for '
             + darkMapDegrees(this.temperature) + '. ' + (choice.closest
-            ? 'The real dark is ' + this.apart(choice.difference) + ', and the limit is 1 °C.' : 'There is no real dark here.'));
+            ? 'The real dark is ' + this.apart(choice.difference) + ', and the limit is 1\u00a0°C.' : 'There is no real dark here.'));
         const cautions = [];
         if (Math.abs(this.temperature - profile.temperature) > 3) {
             cautions.push('The sensor was measured at ' + darkMapDegrees(profile.temperature)
@@ -494,7 +626,7 @@ async function loadDarkMap(root, url) {
             return null;
         }
         status.hidden = true;
-        root.querySelector('[data-map="content"]').hidden = false;
+        root.querySelector('[data-map="view"]').hidden = false;
         return new DarkMap(root, data);
     } catch (error) {
         console.error('Unable to show the dark map', error);

@@ -136,6 +136,8 @@ Set **Run pattern → Repeat as temperature falls** to repeat the night plan aft
 
 The map on the **Dark Library** tab shows the darks of the selected camera for its night binning: exposure across, gain up, and a slider for the sensor temperature.
 
+The page opens on the cell that the camera uses now. Select **More details** to see it in the whole map.
+
 - **Color:** green cells have a dark at the selected temperature. Amber is 5 °C away, and red is 15 °C or more. Grey cells have no dark.
 - **Show finer grid** splits the map into smaller cells without numbers. Your browser remembers this choice.
 - **Filter by frequency** makes a cell or a temperature more solid the more often pictures of the last 30 days used it.
