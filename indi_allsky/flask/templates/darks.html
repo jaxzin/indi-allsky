@@ -5,6 +5,7 @@
 {% block head %}
 <link href="{{ url_for('indi_allsky.static', filename='DataTables/datatables.min.css') }}" rel="stylesheet">
 <script src="{{ url_for('indi_allsky.static', filename='DataTables/datatables.min.js') }}"></script>
+<script src="{{ url_for('indi_allsky.static', filename='js/dark_map.js') }}?v=1"></script>
 
 <style>
 .dark-section-tabs {
@@ -37,6 +38,187 @@
     border-left-color: var(--color-error);
     border-left-width: 0.25rem;
     box-shadow: none;
+}
+
+#dark-map [hidden] { display: none !important; }
+.dark-map-layout {
+    container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.75rem;
+}
+.dark-map-content { display: flex; flex-direction: column; gap: 0.5rem; }
+.dark-map-title { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; }
+.dark-map-title h4 { font-weight: 700; }
+.dark-map-title span { white-space: nowrap; opacity: 0.6; }
+.dark-map-range { position: relative; height: 10px; margin-top: 0.375rem; }
+.dark-map-range [data-map="range"] { position: absolute; inset: 3px 0; border-radius: 2px; }
+.dark-map-mark {
+    position: absolute;
+    top: 0;
+    width: 2px;
+    height: 10px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--color-base-content);
+}
+.dark-map-slider { position: relative; height: 44px; margin-top: -3px; }
+.dark-map-track {
+    position: absolute;
+    inset: 16px 0;
+    border-radius: 6px;
+    background: rgb(189, 185, 185);
+    transition: opacity 0.4s ease;
+}
+.dark-map-track--empty { background: color-mix(in srgb, var(--color-base-content) 10%, transparent); }
+.dark-map-ghost {
+    position: absolute;
+    top: 4px;
+    width: 36px;
+    height: 36px;
+    margin-left: -18px;
+    border: 2px dashed var(--color-base-content);
+    border-radius: 50%;
+}
+.dark-map-slider input {
+    -webkit-appearance: none;
+    appearance: none;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 44px;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+}
+.dark-map-slider input::-webkit-slider-runnable-track { height: 44px; background: transparent; }
+.dark-map-slider input::-moz-range-track { height: 44px; background: transparent; }
+.dark-map-slider input::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 28px;
+    height: 28px;
+    margin-top: 8px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--color-base-content);
+}
+.dark-map-slider input::-moz-range-thumb {
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--color-base-content);
+}
+.dark-map-now { position: relative; height: 18px; font-size: 13px; line-height: 18px; }
+.dark-map-now span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.dark-map-switches { display: flex; justify-content: space-between; gap: 0.5rem; }
+.dark-map-switches label {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    min-height: 44px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+}
+.dark-map-switches input { flex: none; }
+.dark-map-area { position: relative; display: flex; align-items: stretch; height: clamp(200px, calc(100dvh - 20rem), 440px); }
+.dark-map-gains { position: relative; flex: none; width: var(--dark-map-left, 32px); font-size: 12px; }
+.dark-map-gains span { position: absolute; left: 0; line-height: 1; opacity: 0.7; transform: translateY(-50%); }
+.dark-map-grid {
+    position: relative;
+    flex: none;
+    background: color-mix(in srgb, var(--color-base-content) 5%, transparent);
+    cursor: crosshair;
+    touch-action: none;
+    user-select: none;
+}
+.dark-map-cell { position: absolute; padding: 0 var(--dark-map-gap) var(--dark-map-gap) 0; }
+.dark-map-face { position: relative; display: block; height: 100%; transition: opacity 0.4s ease; }
+.dark-map-bar { position: absolute; inset: 0 0 auto; display: none; height: var(--dark-map-bar); border-radius: 3px; background: rgb(48, 140, 255); }
+.dark-map-body { position: absolute; inset: 0; border-radius: 4px; }
+.dark-map-face--bar .dark-map-bar { display: block; }
+.dark-map-face--bar .dark-map-body { top: calc(var(--dark-map-bar) + var(--dark-map-gap)); }
+.dark-map-number {
+    position: absolute;
+    inset: calc((var(--dark-map-bar) + var(--dark-map-gap)) / 2) 0 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #000;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: -0.4px;
+}
+.dark-map--fine .dark-map-face { overflow: hidden; border-radius: 2px; }
+.dark-map--fine .dark-map-bar,
+.dark-map--fine .dark-map-body { border-radius: 0; }
+.dark-map-use {
+    position: absolute;
+    border: 1px solid color-mix(in srgb, var(--color-base-content) 60%, transparent);
+    border-radius: 3px;
+    pointer-events: none;
+}
+.dark-map-use--row { right: calc(var(--dark-map-gap) - 1px); left: -1px; margin-top: -1px; box-sizing: content-box; }
+.dark-map-use--column { top: -1px; bottom: calc(var(--dark-map-gap) - 1px); margin-left: -1px; box-sizing: content-box; }
+.dark-map-selected {
+    position: absolute;
+    outline: 2px solid var(--color-base-content);
+    outline-offset: 1px;
+    border-radius: 2px;
+    pointer-events: none;
+}
+.dark-map-details {
+    position: absolute;
+    top: 4px;
+    right: 0;
+    left: var(--dark-map-left, 32px);
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    max-height: 60%;
+    border: 1px solid color-mix(in srgb, var(--color-base-content) 30%, transparent);
+    border-radius: 0.75rem;
+    background: var(--color-base-100);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+    font-size: 14px;
+}
+.dark-map-details--low { top: auto; bottom: 4px; }
+.dark-map-details-header { display: flex; flex: none; align-items: center; justify-content: space-between; padding: 0.25rem 0.25rem 0 0.75rem; }
+.dark-map-details-text { min-height: 0; overflow-y: auto; padding: 0 0.75rem 0.625rem; }
+.dark-map-details-text > * + * { margin-top: 0.25rem; }
+.dark-map-strong { font-weight: 600; }
+.dark-map-step { display: flex; justify-content: space-between; gap: 0.75rem; }
+.dark-map-step strong { flex: none; font-variant-numeric: tabular-nums; }
+.dark-map-dark { display: flex; align-items: center; gap: 0.625rem; }
+.dark-map-dark span:first-child {
+    flex: none;
+    width: 34px;
+    border-radius: 5px;
+    color: #000;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 22px;
+    text-align: center;
+}
+.dark-map-exposures { position: relative; height: 18px; margin-top: 3px; font-size: 12px; }
+.dark-map-exposures div { position: absolute; inset: 0 0 0 var(--dark-map-left, 32px); }
+.dark-map-exposures span { position: absolute; opacity: 0.7; transform: translateX(-50%); }
+.dark-map-line { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 13px; }
+.dark-map-line span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container (min-width: 560px) {
+    .dark-map-switches label { font-size: 14px; }
+}
+@media (min-width: 560px) and (max-height: 520px) {
+    .dark-map-content { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1.25rem; align-items: center; }
+    .dark-map-area { height: clamp(140px, calc(100dvh - 10rem), 440px); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .dark-map-face,
+    .dark-map-track { transition: none; }
 }
 
 .dark-table-wrap {
@@ -1814,6 +1996,7 @@ label[for="dark-profile-covered"] {
 <script type="text/javascript">
 var camera_id = {{ camera_id }};
 const darkPlanUrl = "{{ url_for('indi_allsky.ajax_darks_plan_view') }}";
+const darkMapUrl = "{{ url_for('indi_allsky.ajax_darks_map_view', camera_id=camera_id) }}";
 const darkStartUrl = "{{ url_for('indi_allsky.ajax_darks_start_view') }}";
 const darkProfileUrl = "{{ url_for('indi_allsky.ajax_darks_profile_view') }}";
 const darkFlushUrl = "{{ url_for('indi_allsky.ajax_darks_flush_view') }}";
@@ -2813,6 +2996,70 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
 
         <!-- Dark Frames Tab Panel -->
         <div id="tab-darks" class="dark-tab-pane" role="tabpanel" aria-labelledby="dark-tab-darks">
+            <section id="dark-map" class="dark-library-card tw:card tw:bg-base-200 tw:border tw:border-base-300 tw:rounded-[var(--radius-box)] tw:shadow-sm tw:mb-4" aria-label="Map of the dark library">
+                <div class="dark-map-layout">
+                    <p data-map="status" class="tw:text-sm tw:text-base-content/60" role="status">Loading the map…</p>
+                    <div data-map="content" class="dark-map-content" hidden>
+                        <div class="dark-map-side">
+                            <div class="dark-map-title">
+                                <h4 data-map="title"></h4>
+                                <span data-map="fahrenheit"></span>
+                            </div>
+                            <div class="dark-map-range" aria-hidden="true">
+                                <span data-map="range"></span>
+                                <span data-map="range-start" class="dark-map-mark"></span>
+                                <span data-map="range-end" class="dark-map-mark"></span>
+                            </div>
+                            <div class="dark-map-slider">
+                                <span class="dark-map-track dark-map-track--empty" aria-hidden="true"></span>
+                                <span data-map="track" class="dark-map-track" aria-hidden="true"></span>
+                                <span data-map="track-full" class="dark-map-track" aria-hidden="true"></span>
+                                <span data-map="ghost" class="dark-map-ghost" aria-hidden="true"></span>
+                                <input data-map="temperature" type="range" step="0.1" aria-label="Sensor temperature">
+                            </div>
+                            <div class="dark-map-now"><span data-map="now"></span></div>
+                        </div>
+                        <div class="dark-map-main">
+                            <div class="dark-map-switches">
+                                <label><input type="checkbox" data-map="fine" class="tw:toggle tw:toggle-primary tw:toggle-xs"><span>Show finer grid</span></label>
+                                <label><input type="checkbox" data-map="synthetic" class="tw:toggle tw:toggle-primary tw:toggle-xs"><span>{{ 'Show' if dark_profile.enabled else 'Preview' }} synthetic darks</span></label>
+                                <label><input type="checkbox" data-map="filter" class="tw:toggle tw:toggle-primary tw:toggle-xs"><span>Filter by frequency</span></label>
+                            </div>
+                            <div data-map="area" class="dark-map-area tw:mt-1">
+                                <div data-map="gains" class="dark-map-gains" aria-hidden="true"></div>
+                                <div data-map="grid" class="dark-map-grid" tabindex="0" role="application" aria-label="Gain and exposure. Use the arrow keys to move between cells and Enter for details.">
+                                    <div data-map="cells" aria-hidden="true"></div>
+                                    <span data-map="row" class="dark-map-use dark-map-use--row" aria-hidden="true"></span>
+                                    <span data-map="column" class="dark-map-use dark-map-use--column" aria-hidden="true"></span>
+                                    <span data-map="selected" class="dark-map-selected" aria-hidden="true" hidden></span>
+                                </div>
+                                <div data-map="details" class="dark-map-details" role="dialog" aria-label="Darks for the selected cell" hidden>
+                                    <div class="dark-map-details-header"><strong data-map="details-title"></strong><button data-map="close" type="button" class="tw:btn tw:btn-sm tw:btn-ghost">Close</button></div>
+                                    <div data-map="details-text" class="dark-map-details-text" tabindex="0"></div>
+                                </div>
+                            </div>
+                            <div class="dark-map-exposures" aria-hidden="true"><strong>Gain</strong><div data-map="exposures"></div></div>
+                            <div class="dark-map-line"><span data-map="line" aria-live="polite"></span><strong>Seconds</strong></div>
+                        </div>
+                    </div>
+                    <p class="dark-map-setting tw:text-sm">
+                        {%- if dark_profile.enabled and dark_profile.latest and dark_profile.latest.exists -%}
+                        Synthetic darks are <strong>on</strong> for this camera.
+                        {%- elif dark_profile.latest and dark_profile.latest.exists -%}
+                        Synthetic darks are <strong>off</strong> for this camera.
+                        {%- else -%}
+                        Synthetic darks need a <a class="tw:link" href="#tab-tool" data-map="measure">measurement of the sensor</a> first.
+                        {%- endif %}
+                        <a class="tw:link" href="{{ url_for('indi_allsky.config_view') }}#image-IMAGE_CALIBRATE_DARK_PROFILE">Change the setting</a>
+                    </p>
+                    <p class="dark-map-help tw:text-xs tw:text-base-content/60">
+                        Green cells have a dark at the selected temperature. Amber is 5°C away, red is 15°C or more, and grey cells have no dark.
+                        <span data-map="synthetic-note">A blue bar means that a synthetic dark is needed, because no real dark is within 1°C. Select a cell to see how it is made.</span>
+                        The more pictures of the last 30 days used a cell or a temperature, the more solid it is. The outline marks the latest settings.
+                    </p>
+                </div>
+            </section>
+
             <div class="dark-library-card tw:card tw:bg-base-200 tw:border tw:border-base-300 tw:rounded-[var(--radius-box)] tw:shadow-sm">
                 <div class="dark-library-card-body tw:card-body tw:p-6">
                     <div class="tw:border-b tw:border-base-content/10 tw:pb-3 tw:mb-4">
@@ -5748,6 +5995,11 @@ $( document ).ready(function() {
 
     const requestedSection = window.location.hash.replace('#', '');
     selectDarkSection(activeDarkTaskId ? 'tab-tool' : requestedSection, false);
+    loadDarkMap(document.getElementById('dark-map'), darkMapUrl);
+    $('#dark-map [data-map="measure"]').on('click', function(event) {
+        event.preventDefault();
+        selectDarkSection('tab-tool', true);
+    });
 
     if (darkAutomationCanReview) {
         $('[data-dark-builder-go]').on('click', function() {
