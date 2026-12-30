@@ -1451,7 +1451,7 @@ class ImageProcessor(object):
             return None, False
 
         try:
-            dark = profile.dark(i_ref.exposure, i_ref.gain, temperature)
+            dark = profile.dark(i_ref.exposure, i_ref.gain, temperature, picture=data)
         except ValueError as e:
             logger.warning('Cannot calculate a dark: %s', str(e))
             return None, False

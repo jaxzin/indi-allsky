@@ -48,12 +48,12 @@ def library(app, tmp_path):
         db.session.add(model(**values))
         db.session.commit()
 
-    def profile(name='profile', content=None, createDate=datetime(2026, 1, 1), offset=OFFSET, **fields):
+    def profile(name='profile', content=None, createDate=datetime(2026, 1, 1), offset=OFFSET, light=None, **fields):
         info = dict(
             camera='Test Camera', bitdepth=16, binning=1, offset=10.0, white_balance=(55.0, 75.0),
             gain_high=300.0, gain_low=None, switch_gain=None, temperature=20.0, energy=0.62,
             rate_low=1.0, pedestal=(OFFSET,) * 4, counts_per_electron=(200.0,) * 4,
-            sky_noise=3500.0, max_exposure=60.0,
+            sky_noise=3500.0, max_exposure=60.0, **(light or {}),
         )
         rate = numpy.full(SHAPE, RATE, numpy.float32)
         rate[HOT] = 5000
@@ -310,3 +310,10 @@ def test_setting_off_ignores_the_profile(library):
     library.profile()
     library.dark(77, exposure=15)
     assert _subtracted(_picture(library), IMAGE_CALIBRATE_DARK_PROFILE=False) == 77
+
+
+def test_light_in_the_picture_shrinks_the_calculated_dark(library):
+    library.profile(light={'light_loss': 1.7, 'light_power': 0.65})
+    share = (60000 - OFFSET) / 65535 / 10 ** 1.5
+    expected = OFFSET + 10 * RATE * numpy.exp(-1.7 * share ** 0.65)
+    assert _subtracted(_picture(library)) == pytest.approx(expected, abs=1)
