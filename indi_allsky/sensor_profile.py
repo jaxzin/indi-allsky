@@ -9,6 +9,7 @@ import tempfile
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+import cv2
 import numpy
 from astropy.io import fits
 
@@ -72,6 +73,15 @@ def warmth_factor(temperature, reference, energy):
     return numpy.exp(-energy / BOLTZMANN_EV * (1.0 / (temperature + KELVIN) - 1.0 / (reference + KELVIN)))
 
 
+def surroundings(image):
+    """Median of the 5x5 nearest pixels on the same Bayer site, which leaves out a hot pixel itself."""
+    around = numpy.empty_like(image)
+    for n in range(4):
+        site = numpy.ascontiguousarray(image[n // 2::2, n % 2::2])
+        around[n // 2::2, n % 2::2] = cv2.medianBlur(site, 5)
+    return around
+
+
 def per_site(values, shape):
     """Spread one value for each of the four Bayer sites over an image."""
     image = numpy.empty(shape, numpy.float32)
@@ -99,6 +109,8 @@ class SensorInfo:
     sky_noise: float            # at gain_high and max_exposure
     max_exposure: float
     gain_scale: str = 'decibel'     # how the camera counts gain; the gains above are in steps of 0.1 dB
+    light_loss: float = None        # how much hot pixels weaken under light, None if not measured
+    light_power: float = None       # how fast that loss grows with the light
 
 
 KEYWORDS = {
@@ -106,8 +118,10 @@ KEYWORDS = {
     'gain_high': 'GAINHIGH', 'gain_low': 'GAINLOW', 'switch_gain': 'GAINSW', 'temperature': 'TEMPREF',
     'energy': 'ENERGY', 'rate_low': 'RATELOW', 'pedestal': 'PEDEST', 'counts_per_electron': 'CNTELE',
     'sky_noise': 'SKYNOISE', 'max_exposure': 'EXPMAX', 'gain_scale': 'GAINUNIT',
+    'light_loss': 'LIGHTAMT', 'light_power': 'LIGHTPOW',
 }
 TUPLES = {'white_balance': 2, 'pedestal': 4, 'counts_per_electron': 4}
+OPTIONAL = ('gain_low', 'switch_gain', 'light_loss', 'light_power')     # not in every file
 
 
 class SensorProfile:
@@ -130,8 +144,12 @@ class SensorProfile:
         return (self.dq & DQ_MASKED) != 0
 
 
-    def dark(self, exposure, gain, temperature):
-        """The dark for one picture, in camera counts.  Gain is the camera's own setting."""
+    def dark(self, exposure, gain, temperature, picture=None):
+        """The dark for one picture, in camera counts.  Gain is the camera's own setting.
+
+        Hot pixels add less signal under a bright sky.  With the picture itself, before any dark was
+        subtracted, a profile that holds the light values allows for that.
+        """
         i = self.info
         gain = tenth_decibels(gain, i.gain_scale)
         low = i.switch_gain is not None and gain < i.switch_gain
@@ -143,11 +161,31 @@ class SensorProfile:
 
         growth = gain_factor(gain, reference)
         dark = self.darkrate * numpy.float32(rate)
+        if picture is not None and i.light_loss is not None and i.light_power is not None:
+            black = self._add_offset(numpy.zeros_like(dark), offset, growth)
+            dark *= self._light_factor(picture, black, gain)
+
+        return self._add_offset(dark, offset, growth)
+
+
+    def _add_offset(self, dark, offset, growth):
+        """Add what a pixel holds without any dark signal, in place."""
         dark += offset * numpy.float32(growth)
         for n in range(4):
-            dark[n // 2::2, n % 2::2] += numpy.float32(i.pedestal[n] * (1.0 - growth))
-
+            dark[n // 2::2, n % 2::2] += numpy.float32(self.info.pedestal[n] * (1.0 - growth))
         return dark
+
+
+    def _light_factor(self, picture, black, gain):
+        """What is left of each pixel's dark signal under the light around it: 1 in the dark, less when bright.
+
+        Light is counted as a share of the full range at gain 0, so it does not depend on the gain.
+        """
+        i = self.info
+        light = surroundings(numpy.subtract(picture, black, dtype=numpy.float32))
+        numpy.maximum(light, 0, out=light)
+        light *= numpy.float32(1.0 / ((2 ** i.bitdepth - 1) * gain_factor(gain, 0)))
+        return numpy.exp(numpy.float32(-i.light_loss) * light ** numpy.float32(i.light_power))
 
 
     def mismatch(self, bitdepth, binning, offset, white_balance, shape):
@@ -170,7 +208,10 @@ class SensorProfile:
 
 
     def merge_flags(self, old):
-        """Keep every bad pixel an earlier profile found."""
+        """Keep every bad pixel an earlier profile found, and its light values: a covered camera cannot measure those."""
+        if self.info.light_loss is None and self.info.light_power is None:
+            self.info.light_loss, self.info.light_power = old.info.light_loss, old.info.light_power
+
         kept = old.dq & DQ_MASKED
         added = (kept & ~self.dq) != 0
 
@@ -253,7 +294,7 @@ class SensorProfile:
                 key = KEYWORDS[f.name]
                 if f.name in TUPLES:
                     info[f.name] = tuple(header['{0:s}{1:d}'.format(key, n)] for n in range(TUPLES[f.name]))
-                elif f.name in ('gain_low', 'switch_gain'):
+                elif f.name in OPTIONAL:
                     info[f.name] = header.get(key)
                 else:
                     info[f.name] = header[key]
