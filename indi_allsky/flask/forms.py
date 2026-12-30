@@ -242,6 +242,11 @@ def EXPOSURE_PERIOD_validator(form, field):
         raise ValidationError('Exposure period must be 1.0 or more')
 
 
+def CAPTURE_MODE_NIGHT_validator(form, field):
+    if field.data not in list(zip(*form.CAPTURE_MODE_NIGHT_choices))[0]:
+        raise ValidationError('Invalid selection')
+
+
 def EXPOSURE_PERIOD_DAY_validator(form, field):
     if not isinstance(field.data, (int, float)):
         raise ValidationError('Please enter valid number')
@@ -3872,6 +3877,11 @@ class IndiAllskyConfigForm(FlaskForm):
         ),
     }
 
+    CAPTURE_MODE_NIGHT_choices = (
+        ('standard', 'Standard'),
+        ('fast', 'Fast exposure'),
+    )
+
     CCD_CONFIG__EXPOSURE_CLASSNAME_choices = {
         'Basic' : (
             ('exposure_basic', 'Fixed Gains [Day, Night, & Moon Mode]'),
@@ -4714,6 +4724,7 @@ class IndiAllskyConfigForm(FlaskForm):
     CCD_EXPOSURE_TIMEOUT             = IntegerField('Exposure Timeout', validators=[CCD_EXPOSURE_TIMEOUT_validator])
     CCD_BIT_DEPTH                    = SelectField('Camera Bit Depth', choices=CCD_BIT_DEPTH_choices, validators=[CCD_BIT_DEPTH_validator])
     EXPOSURE_PERIOD                  = FloatField('Exposure Period (Night)', validators=[DataRequired(), EXPOSURE_PERIOD_validator])
+    CAPTURE_MODE_NIGHT               = SelectField('Night Capture Mode', choices=CAPTURE_MODE_NIGHT_choices, validators=[CAPTURE_MODE_NIGHT_validator])
     EXPOSURE_PERIOD_DAY              = FloatField('Exposure Period (Day)', validators=[DataRequired(), EXPOSURE_PERIOD_DAY_validator])
     CAMERA_SQM__ENABLE               = BooleanField('Enable Camera SQM')
     CAMERA_SQM__ENABLE_DAY           = BooleanField('Enable Daytime SQM')

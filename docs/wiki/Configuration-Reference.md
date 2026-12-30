@@ -27,6 +27,7 @@ You may use the config.py utility to manipulate the configuration from the comma
 | CCD_EXPOSURE_MIN    | Auto detected | (float) Minimum exposure time |
 | CCD_EXPOSURE_DEF    | CCD_EXPOSURE_MIN | (float) Default/starting exposure |
 | EXPOSURE_PERIOD     | 15.0        | (float) Seconds between beginning of each exposure (Night) |
+| CAPTURE_MODE_NIGHT  | standard    | (str) `standard` waits for each image to transfer before starting the next exposure. `fast` starts the next exposure while the last image transfers. Fast is used only at night, on INDI cameras, when the exposure is at least as long as `EXPOSURE_PERIOD`. It is not used with a pre-capture script |
 | EXPOSURE_PERIOD_DAY | 15.0        | (float) Seconds between beginning of each exposure (Day) |
 | FOCUS_MODE          | false       | (bool) Focus mode is used to take exposures as quickly as possible to aid in focusing |
 | FOCUS_DELAY         | 4.0         | (float) Delay between exposures during focus mode |

@@ -43,6 +43,7 @@ def test_choice_and_enum_validators(config_form):
     choice_validators = [
         (forms.CCD_CONFIG__EXPOSURE_CLASSNAME_validator, 'invalid_choice'),
         (forms.CCD_CONFIG__AUTO_GAIN_LEVELS_validator, 99999),
+        (forms.CAPTURE_MODE_NIGHT_validator, 'invalid_choice'),
         (forms.TIMELAPSE__PRE_PROCESSOR_validator, 'invalid_pre_proc'),
         (forms.CFA_PATTERN_validator, 'INVALID_CFA'),
         (forms.IMAGE_COLORMAP_validator, 'INVALID_COLORMAP'),

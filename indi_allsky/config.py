@@ -85,6 +85,7 @@ class IndiAllSkyConfigBase(object):
         "CCD_EXPOSURE_TIMEOUT" : 330,
         "CCD_BIT_DEPTH"        : 0,  # 0 is auto
         "EXPOSURE_PERIOD"      : 15.00000,
+        "CAPTURE_MODE_NIGHT"   : "standard",  # standard or fast
         "EXPOSURE_PERIOD_DAY"  : 15.00000,
         "CAMERA_SQM" : {
             "ENABLE"            : False,
