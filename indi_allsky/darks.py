@@ -1155,7 +1155,7 @@ class IndiAllSkyDarks(object):
 
 
     def _profile(self):
-        """Take a few darks and fit a profile, from which darks for all other settings are calculated."""
+        """Take a few darks and fit a profile, from which synthetic darks for all other settings are made."""
         self._initialize()
         self._pre_run_tasks()
 

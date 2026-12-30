@@ -93,7 +93,7 @@ ELIGIBILITY_REASON_REBUILD_REPLACED = 'rebuild_replaced'
 ELIGIBILITY_REASON_MANUAL_EXCLUSION = 'manual_exclusion'
 ELIGIBILITY_REASON_MANUAL_RESTORE = 'manual_restore'
 
-OPERATION_PROFILE = 'profile'  # measures the sensor, so that darks can be calculated
+OPERATION_PROFILE = 'profile'  # measures the sensor, to make synthetic darks
 PROFILE_RESULTS = {
     'success': 'Sensor measured',
     'cancelled': 'Sensor measurement cancelled; nothing was saved',

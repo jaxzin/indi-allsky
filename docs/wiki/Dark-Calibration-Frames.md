@@ -1,6 +1,6 @@
 # Dark calibration frames
 
-**On this page:** [General information](#general-information) · [Web interface](#using-the-web-interface) · [Command line](#using-darkspy) · [Sensor profile](#calculating-darks-from-a-sensor-profile)
+**On this page:** [General information](#general-information) · [Web interface](#using-the-web-interface) · [Command line](#using-darkspy) · [Sensor profile](#synthetic-darks-from-a-sensor-profile)
 
 <a id="general"></a>
 
@@ -41,7 +41,7 @@ For controlled cooling, a 3–6 foot USB cable lets you place the camera in a re
 
 Under **Config → Image**, **Apply Dark Calibration Frames** enables dark subtraction. **Apply Bad Pixel Map Frames** is optional for pulsing pixels. Image processing selects compatible active masters with the nearest available temperature.
 
-**Calculate Darks from Sensor Profile** calculates a dark for the exact gain, exposure and temperature of each picture instead. It needs one short capture run; see [Calculating darks from a sensor profile](#calculating-darks-from-a-sensor-profile).
+**Synthetic Darks from Sensor Profile** makes a synthetic dark for the exact gain, exposure and temperature of each picture instead. It needs one short capture run; see [Synthetic darks from a sensor profile](#synthetic-darks-from-a-sensor-profile).
 
 ### Importing existing dark frames & bad pixel maps
 
@@ -236,7 +236,7 @@ The tool generates darks in 5-second increments at the configured gains for nigh
 | `average` | Capture and stack darks using average values |
 | `tempaverage` | Capture a set at each 5°C temperature drop, using average stacking |
 | `tempsigmaclip` | Capture a set at each 5°C temperature drop, using sigma clipping |
-| `profile` | Capture a [sensor profile](#calculating-darks-from-a-sensor-profile), from which darks for all settings are calculated |
+| `profile` | Capture a [sensor profile](#synthetic-darks-from-a-sensor-profile), from which synthetic darks for all settings are made |
 | `flush` | Delete the dark frames, bad pixel maps and sensor profiles of one camera (see `--flush_id`) |
 
 ### Overrides
@@ -294,9 +294,9 @@ source virtualenv/indi-allsky/bin/activate
 
 ---
 
-## Calculating darks from a sensor profile
+## Synthetic darks from a sensor profile
 
-A dark library needs a set of darks for every gain, exposure and temperature. A **sensor profile** needs one capture run: about 36 minutes of exposures, and then the calculation. indi-allsky then calculates a matching dark for each picture, whatever its gain, exposure and temperature.
+A dark library needs a set of darks for every gain, exposure and temperature. A **sensor profile** needs one capture run: about 36 minutes of exposures, and then the calculation. indi-allsky then calculates a matching **synthetic dark** for each picture, whatever its gain, exposure and temperature.
 
 The profile stores how each pixel starts (its offset) and how fast its dark signal grows. It also lists the pixels that cannot be corrected reliably.
 
@@ -311,9 +311,9 @@ The profile stores how each pixel starts (its offset) and how fast its dark sign
 
 ### Capture what the profile needs
 
-1. **Cover the camera so that no light reaches it.** Use an opaque cap, and add foil or a thick dark cloth around a dome. A light leak becomes part of every calculated dark. A run at night is safest.
-2. **Let the camera get warm.** Run it at the temperature of your warmest nights or a little above, and do not cool it. Hot pixels stand out more in a warm sensor, and calculated darks are most accurate near the temperature of the run.
-3. **Capture the profile.** On the web page, open **Info → Dark Library → Library Builder**, go to **Calculated Darks**, confirm that the camera is covered, and select **Measure the sensor**. Normal capture pauses and starts again by itself. You can follow the progress there, and cancel. Nothing is saved if you cancel.
+1. **Cover the camera so that no light reaches it.** Use an opaque cap, and add foil or a thick dark cloth around a dome. A light leak becomes part of every synthetic dark. A run at night is safest.
+2. **Let the camera get warm.** Run it at the temperature of your warmest nights or a little above, and do not cool it. Hot pixels stand out more in a warm sensor, and synthetic darks are most accurate near the temperature of the run.
+3. **Capture the profile.** On the web page, open **Info → Dark Library → Library Builder**, go to **Synthetic Darks**, confirm that the camera is covered, and select **Measure the sensor**. Normal capture pauses and starts again by itself. You can follow the progress there, and cancel. Nothing is saved if you cancel.
 
     You can also use the command line. Leave the camera alone until the command ends.
 
@@ -334,9 +334,9 @@ The profile stores how each pixel starts (its offset) and how fast its dark sign
     ```
 
 4. **Uncover the camera.**
-5. Under **Config → Image**, enable **Apply Dark Calibration Frames** and **Calculate Darks from Sensor Profile**, then save.
+5. Under **Config → Image**, enable **Apply Dark Calibration Frames** and **Synthetic Darks from Sensor Profile**, then save.
 
-The log then shows `Calculated dark` for each picture. If it shows `Cannot calculate a dark`, the rest of the line gives the reason.
+The log then shows `Synthetic dark` for each picture. If it shows `Cannot make a synthetic dark`, the rest of the line gives the reason.
 
 ### What the command captures
 
@@ -358,17 +358,17 @@ The web page uses the binning of your night images and the full bit depth of the
 
 ### Which dark a picture gets
 
-With **Calculate Darks from Sensor Profile** enabled, indi-allsky uses the first of these that fits:
+With **Synthetic Darks from Sensor Profile** enabled, indi-allsky uses the first of these that fits:
 
 1. A real master dark with the same gain and exposure, within 1°C.
-2. A dark calculated from the newest sensor profile.
+2. A synthetic dark, calculated from the newest sensor profile.
 3. The nearest master dark, as without this setting.
 
-A picture with a calculated dark does not use a bad pixel map. **Fix Calibration Pin Holes** still works.
+A picture with a synthetic dark does not use a bad pixel map. **Fix Calibration Pin Holes** still works.
 
 ### Hot pixels under a bright sky
 
-Hot pixels add less signal when the sky around them is bright. A calculated dark then takes away too much and leaves small dark specks. A profile can hold two optional values that correct this:
+Hot pixels add less signal when the sky around them is bright. A synthetic dark then takes away too much and leaves small dark specks. A profile can hold two optional values that correct this:
 
 | Value in the profile's FITS header | Meaning |
 | --- | --- |
@@ -377,7 +377,7 @@ Hot pixels add less signal when the sky around them is bright. A calculated dark
 
 The hot part of the dark is multiplied by `exp(-LIGHTAMT × light^LIGHTPOW)`. `light` is the brightness around the pixel above the black level, as a share of the full range at gain 0.
 
-No command sets these values yet. `darks.py profile` cannot measure them, because the camera is covered. It leaves them out, or keeps the ones in the previous profile of the same camera. Without them, the calculated dark has no such correction.
+No command sets these values yet. `darks.py profile` cannot measure them, because the camera is covered. It leaves them out, or keeps the ones in the previous profile of the same camera. Without them, the synthetic dark has no such correction.
 
 The values have been measured on one camera only. Whether they fit another camera is not known.
 

@@ -1039,12 +1039,12 @@ def _dark_temperature_series_available(camera_id, config, reading):
 def _dark_profile_seconds(camera, config, capabilities):
     """Estimate how long measuring the sensor takes, or raise a ValueError that says why it cannot be measured."""
     if not capabilities.gain_supported or capabilities.gain_min is None:
-        raise ValueError('Calculated darks need a camera with adjustable gain.')
+        raise ValueError('Synthetic darks need a camera with adjustable gain.')
     if capabilities.exposure_min is None or capabilities.exposure_max is None:
         raise ValueError('The exposure limits of the camera are not known yet. Wait for the next image and try again.')
     if not _dark_temperature_series_available(camera.id, config, _dark_temperature_reading(camera.id, config)):
         raise ValueError(
-            'Calculated darks need a camera temperature reading. Wait for the next image and try again.'
+            'Synthetic darks need a camera temperature reading. Wait for the next image and try again.'
         )
     plan = plan_before_search(
         capabilities.snap_gain(capabilities.gain_min),
@@ -2048,7 +2048,7 @@ class AjaxDarkAutomationStartView(BaseView):
 
 
 class AjaxDarkProfileStartView(AjaxDarkAutomationStartView):
-    """Measure the sensor, so that darks can be calculated."""
+    """Measure the sensor, to make synthetic darks."""
 
     def requested_run(self, request_data):
         capabilities = CameraCapabilities.from_camera(self.camera)

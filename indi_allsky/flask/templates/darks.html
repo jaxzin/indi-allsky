@@ -2451,9 +2451,9 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
     <section id="dark-profile-card" class="tw:card tw:bg-base-200 tw:border tw:border-base-300 tw:rounded-[var(--radius-box)] tw:shadow-sm" aria-labelledby="dark-profile-title">
         <div class="tw:card-body tw:p-4 tw:sm:p-6 tw:gap-4">
             <div>
-                <h4 id="dark-profile-title" class="tw:text-xs tw:font-bold tw:tracking-widest tw:uppercase tw:text-base-content/50">Calculated Darks</h4>
+                <h4 id="dark-profile-title" class="tw:text-xs tw:font-bold tw:tracking-widest tw:uppercase tw:text-base-content/50">Synthetic Darks</h4>
                 <p class="tw:text-sm tw:text-base-content/60 tw:mt-2 tw:max-w-3xl">
-                    Measure the sensor once, and indi-allsky calculates a dark for the exposure, gain and temperature of each picture.
+                    Measure the sensor once, and indi-allsky makes a synthetic dark for the exposure, gain and temperature of each picture.
                     Measure again after you change the offset, white balance, binning or highest gain.
                 </p>
             </div>
@@ -2469,7 +2469,7 @@ const initialDarkTaskId = {{ dark_automation_task_id | tojson }};
             {% if dark_profile.latest and dark_profile.latest.exists and not dark_profile.enabled %}
             <div id="dark-profile-disabled" class="tw:alert tw:alert-info tw:items-start">
                 <i class="tw:icon-[lucide--info] tw:w-5 tw:h-5 tw:mt-0.5 tw:shrink-0"></i>
-                <div class="tw:text-sm">Pictures do not use this measurement yet. In <a class="tw:link" href="{{ url_for('indi_allsky.config_view') }}">Config</a>, under Image, turn on Apply Dark Calibration Frames and Calculate Darks from Sensor Profile.</div>
+                <div class="tw:text-sm">Pictures do not use this measurement yet. In <a class="tw:link" href="{{ url_for('indi_allsky.config_view') }}">Config</a>, under Image, turn on Apply Dark Calibration Frames and Synthetic Darks from Sensor Profile.</div>
             </div>
             {% endif %}
             {% if dark_profile.error %}
@@ -5562,8 +5562,8 @@ function renderDarkProgress(status) {
             : 'Completed sets are kept; the current partial set is discarded.'));
     $('#dark-review-library').toggleClass('tw:hidden', !(terminal && status.capture_restored));
     $('#dark-review-library').text(status.status === 'review_required'
-        ? (removal ? 'Preview deletion again' : (profile ? 'Back to calculated darks' : 'Review revised plan'))
-        : (profile ? 'Back to calculated darks' : 'Review library'));
+        ? (removal ? 'Preview deletion again' : (profile ? 'Back to synthetic darks' : 'Review revised plan'))
+        : (profile ? 'Back to synthetic darks' : 'Review library'));
     if (terminal && status.capture_restored) {
         if (darkPollTimer) clearTimeout(darkPollTimer);
         darkPollTimer = null;
