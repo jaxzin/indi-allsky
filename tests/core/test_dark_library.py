@@ -2399,6 +2399,7 @@ def test_library_catalog_groups_nearby_legacy_temperatures_across_old_bucket_bou
     layers = catalog['cameras'][0]['profiles'][0]['layers']
     assert len(layers) == 1
     assert layers[0]['temperature_label'] == '42.1 to 43.2°C'
+    assert layers[0]['temperature_bounds'] == (42.1, 43.2)
     assert layers[0]['master_set_count'] == 4
 
 
@@ -2421,6 +2422,7 @@ def test_library_catalog_labels_sensorless_camera_group_without_sentinel_value()
 
     layers = catalog['cameras'][0]['profiles'][0]['layers']
     assert layers[0]['temperature_label'] == 'No camera temperature'
+    assert layers[0]['temperature_bounds'] is None
 
 
 def test_library_catalog_starts_a_new_group_at_saved_matching_distance():
